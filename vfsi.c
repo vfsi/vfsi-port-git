@@ -15,6 +15,22 @@
 #include <vfsi_posix.h>
 #include "contrib/vfsi/object-identity.h"
 
+#if defined(VFSI_DIRECTORY_CURSOR_IDS_VERSION) && !defined(VFSI_DYNAMIC_DIRECTORY_HELPERS)
+/* Compatibility with earlier ABI-v3 headers. */
+static int vfsi_has_directory_cursors_with_ids(const vfsi_dynamic_api *api)
+{
+	return api->listdirs_from_cursors_with_ids && api->dir_cursor_free;
+}
+
+static void vfsi_free_cursors(const vfsi_dynamic_api *api,
+			      struct vfsi_dir_cursor **seeds, size_t count)
+{
+	if (api->dir_cursor_free)
+		for (size_t i = 0; i < count; i++)
+			api->dir_cursor_free(seeds[i]);
+}
+#endif
+
 #if VFSI_ABI_VERSION != 3
 #error "Git VFSI support requires VFSI C ABI v3"
 #endif
@@ -955,15 +971,14 @@ static int vfsi_for_each_loose_file_locked(struct vfsi_source_context *ctx,
 		prefetch = 0;
 	}
 #ifdef VFSI_DIRECTORY_CURSOR_IDS_VERSION
-	use_cursors = vfsi_runtime.bindings.listdirs_from_cursors_with_ids &&
-		vfsi_runtime.bindings.dir_cursor_free;
+	use_cursors = vfsi_has_directory_cursors_with_ids(&vfsi_runtime.bindings);
 	if (use_cursors) {
 		struct vfsi_dir_cursor *cursor = NULL;
 		struct vfsi_listing_result listing = { 0 };
 		const char *root = real_objects;
 		rc = vfsi_runtime.bindings.listdirs_from_cursors_with_ids(ctx->fs,
 			&root, &cursor, 1, &options, collect_subdir_cursor_cb, &walk, &listing);
-		vfsi_runtime.bindings.dir_cursor_free(cursor);
+		vfsi_free_cursors(&vfsi_runtime.bindings, &cursor, 1);
 		root_incomplete = listing.completion != 1;
 	} else
 #endif
@@ -1013,8 +1028,7 @@ static int vfsi_for_each_loose_file_locked(struct vfsi_source_context *ctx,
 			rc = vfsi_runtime.bindings.listdirs_from_cursors_with_ids(ctx->fs,
 				dirs + start, cursors, count, &options,
 				loose_entry_cursor_ids_cb, &walk, results);
-			for (i = 0; i < count; i++)
-				vfsi_runtime.bindings.dir_cursor_free(cursors[i]);
+			vfsi_free_cursors(&vfsi_runtime.bindings, cursors, count);
 		} else
 #endif
 #ifdef VFSI_LISTDIR_IDS_VERSION
@@ -1089,9 +1103,7 @@ handled:
 	rc = 1;
 out:
 #ifdef VFSI_DIRECTORY_CURSOR_IDS_VERSION
-	if (vfsi_runtime.bindings.dir_cursor_free)
-		for (i = 0; i < ARRAY_SIZE(walk.seeds); i++)
-			vfsi_runtime.bindings.dir_cursor_free(walk.seeds[i]);
+	vfsi_free_cursors(&vfsi_runtime.bindings, walk.seeds, ARRAY_SIZE(walk.seeds));
 #endif
 	if (reset_connection)
 		vfsi_close_connection(ctx);
