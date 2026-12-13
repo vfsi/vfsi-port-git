@@ -744,31 +744,35 @@ static int vfsi_prefetch_budget(size_t *limit)
 static int vfsi_prefetch_object_data(struct vfsi_source_context *ctx, size_t *remaining)
 {
 	const char **paths;
-	size_t i, next = 0, chunk, planned = 0;
+	size_t i = 0, planned = 0;
+	const size_t capacity = ctx->objects_nr < 4096 ? ctx->objects_nr : 4096;
 	int rc = 0;
 	ctx->data_limit = *remaining;
 
 	if (!ctx->objects_nr)
 		return 0;
-	CALLOC_ARRAY(paths, ctx->objects_nr);
-	for (i = 0; i < ctx->objects_nr; i++) {
-		struct vfsi_object *obj = &ctx->objects[i];
-		const char *name = obj->name;
-		size_t j, len = strlen(name);
-		if (obj->attrs.ftype != VFSI_NF4REG || (len != 38 && len != 62) ||
-		    obj->attrs.size > ctx->data_limit - planned)
-			continue;
-		for (j = 0; j < len && hexval_table[(unsigned char)name[j]] >= 0; j++) {}
-		if (j != len)
-			continue;
-		planned += obj->attrs.size;
-		paths[next++] = obj->real_path;
-	}
-	for (chunk = 0; chunk < next; chunk += 4096) {
-		size_t count = next - chunk < 4096 ? next - chunk : 4096;
+	/* Keep only one path batch, even for very large loose-object stores. */
+	ALLOC_ARRAY(paths, capacity);
+	while (i < ctx->objects_nr) {
+		size_t count = 0;
 
+		while (i < ctx->objects_nr && count < capacity) {
+			struct vfsi_object *obj = &ctx->objects[i++];
+			const char *name = obj->name;
+			size_t j, len = strlen(name);
+			if (obj->attrs.ftype != VFSI_NF4REG || (len != 38 && len != 62) ||
+			    obj->attrs.size > ctx->data_limit - planned)
+				continue;
+			for (j = 0; j < len && hexval_table[(unsigned char)name[j]] >= 0; j++) {}
+			if (j != len)
+				continue;
+			planned += obj->attrs.size;
+			paths[count++] = obj->real_path;
+		}
+		if (!count)
+			break;
 		rc = vfsi_runtime.bindings.read_paths_with_limit(ctx->fs,
-			(const char *const *)&paths[chunk], count,
+			paths, count,
 			ctx->data_limit - ctx->data_bytes, vfsi_store_read_paths_cb, ctx);
 		if (rc)
 			break;
