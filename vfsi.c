@@ -975,9 +975,13 @@ static int vfsi_for_each_loose_file_locked(struct vfsi_source_context *ctx,
 	if (use_cursors) {
 		struct vfsi_dir_cursor *cursor = NULL;
 		struct vfsi_listing_result listing = { 0 };
+		struct vfsi_listing_options root_options = options;
 		const char *root = real_objects;
+
+		/* Only the entry type is needed to select fanout directories. */
+		root_options.attributes = VFSI_ATTR_MODE;
 		rc = vfsi_runtime.bindings.listdirs_from_cursors_with_ids(ctx->fs,
-			&root, &cursor, 1, &options, collect_subdir_cursor_cb, &walk, &listing);
+			&root, &cursor, 1, &root_options, collect_subdir_cursor_cb, &walk, &listing);
 		vfsi_free_cursors(&vfsi_runtime.bindings, &cursor, 1);
 		root_incomplete = listing.completion != 1;
 	} else
