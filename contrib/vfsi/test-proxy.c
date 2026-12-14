@@ -138,6 +138,10 @@ int vfsi_listdirs_from_cursors_with_ids(vfsi_fs *fs,const char *const *paths,
     const char *name = strrchr(paths[0],'/');
     int fanout = name && strlen(name+1)==2;
     const char *trace = getenv("VFSI_TEST_CALL_LOG");
+    /* The initial scan needs only types. Object listings still need sizes. */
+    if (!options || (fanout ? !(options->attributes & VFSI_ATTR_SIZE)
+			     : options->attributes != VFSI_ATTR_MODE))
+	abort();
     if (fanout) {
 	const char *failure = getenv("VFSI_TEST_GROUP_FAIL");
 	const char *timeout = getenv("VFSI_TEST_GROUP_TIMEOUT");
