@@ -612,17 +612,6 @@ static int process_loose_entry(struct vfsi_walk *walk,
 	return rc;
 }
 
-static const char *display_dir_for_real(struct vfsi_walk *walk,
-					const char *dir)
-{
-	size_t i;
-
-	for (i = 0; i < walk->subdirs.nr; i++)
-		if (!strcmp(walk->subdirs.v[i], dir))
-			return walk->display_subdirs.v[i];
-	return NULL;
-}
-
 static struct vfsi_object *vfsi_object_add(struct vfsi_source_context *ctx,
 					   const char *display_dir,
 					   char *display_path,
@@ -998,14 +987,12 @@ static int vfsi_for_each_loose_file_locked(struct vfsi_source_context *ctx,
 		goto out;
 	}
 
-	CALLOC_ARRAY(dirs, walk.subdirs.nr);
-	CALLOC_ARRAY(display_dirs, walk.subdirs.nr);
-	for (i = 0; i < walk.subdirs.nr; i++)
-		dirs[i] = walk.subdirs.v[i];
-	/* Match the normal implementation's numeric fanout order. */
+	/* Both vectors have a fixed prefix and the same two-digit hex
+	 * suffixes. Sorting each in place pairs them in numeric fanout order. */
+	dirs = walk.subdirs.v;
+	display_dirs = walk.display_subdirs.v;
 	QSORT(dirs, walk.subdirs.nr, cmp_subdir_ptr);
-	for (i = 0; i < walk.subdirs.nr; i++)
-		display_dirs[i] = display_dir_for_real(&walk, dirs[i]);
+	QSORT(display_dirs, walk.display_subdirs.nr, cmp_subdir_ptr);
 
 	/* Stage, validate, replay, and release one bounded directory group.
 	 * Never replay a completed prefix if a later group's staging fails. */
@@ -1114,8 +1101,6 @@ out:
 	strvec_clear(&walk.subdirs);
 	strvec_clear(&walk.display_subdirs);
 	free(real_objects);
-	free(dirs);
-	free(display_dirs);
 	return rc;
 }
 
