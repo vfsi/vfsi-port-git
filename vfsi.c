@@ -66,7 +66,7 @@ struct vfsi_object {
 	const char *display_dir;
 	char *display_path;
 	const char *name;
-	char *real_path;
+	char *real_path; /* aliases display_path for canonical operands */
 	struct vfsi_attrs attrs;
 	struct vfsi_object_id identity;
 	unsigned char *data;
@@ -114,8 +114,9 @@ static void vfsi_clear_objects(struct vfsi_source_context *ctx)
 
 	strmap_clear(&ctx->objects_by_path, 0);
 	for (i = 0; i < ctx->objects_nr; i++) {
+		if (ctx->objects[i].real_path != ctx->objects[i].display_path)
+			free(ctx->objects[i].real_path);
 		free(ctx->objects[i].display_path);
-		free(ctx->objects[i].real_path);
 		free(ctx->objects[i].data);
 	}
 	ctx->objects_nr = 0;
@@ -628,11 +629,13 @@ static struct vfsi_object *vfsi_object_add(struct vfsi_source_context *ctx,
 	memset(obj, 0, sizeof(*obj));
 	obj->display_path = display_path;
 	obj->name = strrchr(obj->display_path, '/') + 1;
-	obj->real_path = xstrfmt("%s/%s", real_dir, name);
+	obj->real_path = !strcmp(display_dir, real_dir) ? display_path :
+		xstrfmt("%s/%s", real_dir, name);
 	obj->attrs = *attrs;
 	index_value = (void *)(uintptr_t)(index + 1);
 	strmap_put(&ctx->objects_by_path, obj->display_path, index_value);
-	strmap_put(&ctx->objects_by_path, obj->real_path, index_value);
+	if (obj->real_path != display_path)
+		strmap_put(&ctx->objects_by_path, obj->real_path, index_value);
 	{
 		struct vfsi_object_bucket *bucket = strmap_get(&ctx->objects_by_dir, display_dir);
 		if (!bucket) {
