@@ -9,7 +9,7 @@ begin_group "Install dependencies"
 
 P4WHENCE=https://cdist2.perforce.com/perforce/r23.2
 LFSWHENCE=https://github.com/github/git-lfs/releases/download/v$LINUX_GIT_LFS_VERSION
-JGITWHENCE=https://repo1.maven.org/maven2/org/eclipse/jgit/org.eclipse.jgit.pgm/6.8.0.202311291450-r/org.eclipse.jgit.pgm-6.8.0.202311291450-r.sh
+JGIT_PATH=org/eclipse/jgit/org.eclipse.jgit.pgm/6.8.0.202311291450-r/org.eclipse.jgit.pgm-6.8.0.202311291450-r.sh
 CARGO_MSRV_VERSION=0.18.4
 CARGO_MSRV_WHENCE=https://github.com/foresterre/cargo-msrv/releases/download/v$CARGO_MSRV_VERSION/cargo-msrv-x86_64-unknown-linux-musl-v$CARGO_MSRV_VERSION.tgz
 
@@ -86,8 +86,11 @@ ubuntu-*|i386/debian-*|debian-*)
 		ln -sfT /usr/bin/gnudirname "$CUSTOM_PATH/dirname"
 	fi
 
-	case "$distro" in
-	ubuntu-*)
+	# Only test jobs use the Perforce, Git LFS and JGit executables.
+	case "$distro:$jobname" in
+	*:Documentation|*:ClangFormat|*:StaticAnalysis|*:RustAnalysis|*:sparse)
+		;;
+	ubuntu-*:*)
 		mkdir --parents "$CUSTOM_PATH"
 
 		wget --quiet --directory-prefix="$CUSTOM_PATH" \
@@ -108,7 +111,8 @@ ubuntu-*|i386/debian-*|debian-*)
 		echo "$(tput setaf 6)Git-LFS Version$(tput sgr0)"
 		git-lfs version
 
-		wget --quiet "$JGITWHENCE" --output-document="$CUSTOM_PATH/jgit"
+		wget -nv "https://repo.maven.apache.org/maven2/$JGIT_PATH" -O "$CUSTOM_PATH/jgit" ||
+		wget -nv "https://repo1.maven.org/maven2/$JGIT_PATH" -O "$CUSTOM_PATH/jgit"
 		chmod a+x "$CUSTOM_PATH/jgit"
 		echo "$(tput setaf 6)JGit Version$(tput sgr0)"
 		jgit version
