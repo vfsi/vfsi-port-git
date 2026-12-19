@@ -637,12 +637,15 @@ static struct vfsi_object *vfsi_object_add(struct vfsi_source_context *ctx,
 	if (obj->real_path != display_path)
 		strmap_put(&ctx->objects_by_path, obj->real_path, index_value);
 	{
-		struct vfsi_object_bucket *bucket = strmap_get(&ctx->objects_by_dir, display_dir);
-		if (!bucket) {
+		struct strmap_entry *dir = strmap_get_entry(&ctx->objects_by_dir, display_dir);
+		struct vfsi_object_bucket *bucket;
+		if (!dir) {
 			CALLOC_ARRAY(bucket, 1);
 			strmap_put(&ctx->objects_by_dir, display_dir, bucket);
+			dir = strmap_get_entry(&ctx->objects_by_dir, display_dir);
 		}
-		obj->display_dir = strmap_get_entry(&ctx->objects_by_dir, display_dir)->key;
+		bucket = dir->value;
+		obj->display_dir = dir->key;
 		ALLOC_GROW(bucket->indices, bucket->nr + 1, bucket->alloc);
 		bucket->indices[bucket->nr++] = index;
 	}
