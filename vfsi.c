@@ -548,8 +548,9 @@ static bool collect_subdir_cb(const char *name, const struct vfsi_attrs *attrs,
 	}
 	strvec_pushf(&walk->subdirs, "%s%s%s", walk->real_root,
 		     ends_with(walk->real_root, "/") ? "" : "/", name);
-	strvec_pushf(&walk->display_subdirs, "%s%s%s", walk->display_root,
-		     ends_with(walk->display_root, "/") ? "" : "/", name);
+	if (walk->display_root)
+		strvec_pushf(&walk->display_subdirs, "%s%s%s", walk->display_root,
+			     ends_with(walk->display_root, "/") ? "" : "/", name);
 	return true;
 }
 
@@ -932,7 +933,6 @@ static int vfsi_for_each_loose_file_locked(struct vfsi_source_context *ctx,
 		.cruft_cb = cruft_cb,
 		.subdir_cb = subdir_cb,
 		.data = data,
-		.display_root = objects_dir,
 	};
 	char *real_objects;
 	size_t i, start, prefetch_remaining = 0;
@@ -953,6 +953,8 @@ static int vfsi_for_each_loose_file_locked(struct vfsi_source_context *ctx,
 		return 0;
 	vfsi_clear_objects(ctx);
 	walk.real_root = real_objects;
+	if (strcmp(objects_dir, real_objects))
+		walk.display_root = objects_dir;
 	strvec_init(&walk.subdirs);
 	strvec_init(&walk.display_subdirs);
 	rc = open_vfsi(ctx, real_objects);
@@ -993,12 +995,15 @@ static int vfsi_for_each_loose_file_locked(struct vfsi_source_context *ctx,
 		goto out;
 	}
 
-	/* Both vectors have a fixed prefix and the same two-digit hex
-	 * suffixes. Sorting each in place pairs them in numeric fanout order. */
+	/* Canonical operands share one sorted fanout vector. Otherwise both
+	 * vectors have fixed prefixes and identical two-digit suffixes. */
 	dirs = walk.subdirs.v;
-	display_dirs = walk.display_subdirs.v;
 	QSORT(dirs, walk.subdirs.nr, cmp_subdir_ptr);
-	QSORT(display_dirs, walk.display_subdirs.nr, cmp_subdir_ptr);
+	display_dirs = dirs;
+	if (walk.display_root) {
+		display_dirs = walk.display_subdirs.v;
+		QSORT(display_dirs, walk.display_subdirs.nr, cmp_subdir_ptr);
+	}
 
 	/* Stage, validate, replay, and release one bounded directory group.
 	 * Never replay a completed prefix if a later group's staging fails. */
