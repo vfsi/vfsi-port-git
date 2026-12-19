@@ -63,7 +63,6 @@ enum {
 };
 
 struct vfsi_object {
-	const char *display_dir;
 	char *display_path;
 	const char *name;
 	char *real_path; /* aliases display_path for canonical operands */
@@ -525,6 +524,13 @@ static int is_hexpair(const char *s)
 	       strchr("0123456789abcdef", s[1]);
 }
 
+/* Fanout names have already passed is_hexpair(). */
+static unsigned fanout_number(const char *name)
+{
+	return (hexval_table[(unsigned char)name[0]] << 4) |
+		hexval_table[(unsigned char)name[1]];
+}
+
 static int cmp_subdir_ptr(const void *a, const void *b)
 {
 	const char *const *pa = a;
@@ -564,8 +570,7 @@ static bool collect_subdir_cursor_cb(size_t index, const char *dir, const char *
 	size_t before = walk->subdirs.nr;
 	int ok = index == 0 && dir && id && collect_subdir_cb(name, attrs, userdata);
 	if (ok && walk->subdirs.nr > before) {
-		unsigned nr = (hexval_table[(unsigned char)name[0]] << 4) |
-			hexval_table[(unsigned char)name[1]];
+		unsigned nr = fanout_number(name);
 		if (walk->seeds[nr]) {
 			vfsi_runtime.bindings.dir_cursor_free(child);
 			return false;
@@ -583,38 +588,23 @@ static bool loose_entry_cursor_ids_cb(size_t index, const char *dir, const char 
 				     struct vfsi_dir_cursor *child, void *userdata);
 #endif
 
-static int process_loose_entry(struct vfsi_walk *walk,
-			       const char *dir, const char *name, const char *path)
+static int process_loose_entry(struct vfsi_walk *walk, unsigned nr,
+			       const char *name, const char *path)
 {
 	struct object_id oid;
 	const struct git_hash_algo *algop = walk->algop;
-	size_t namelen = strlen(name);
-	int rc = 0;
 
-	if (!strcmp(name, ".") || !strcmp(name, ".."))
-		return 0;
-	if (namelen == algop->hexsz - 2) {
-		unsigned subdir_nr = (unsigned)hexval_table[(unsigned char)dir[strlen(dir) - 2]];
-
-		subdir_nr = (subdir_nr << 4) |
-			    hexval_table[(unsigned char)dir[strlen(dir) - 1]];
-		oid.hash[0] = subdir_nr;
-		if (!hex_to_bytes(oid.hash + 1, name, algop->rawsz - 1)) {
-			oid_set_algo(&oid, algop);
-			memset(oid.hash + algop->rawsz, 0,
-			       GIT_MAX_RAWSZ - algop->rawsz);
-			if (walk->obj_cb)
-				rc = walk->obj_cb(&oid, path, walk->data);
-		} else if (walk->cruft_cb) {
-			rc = walk->cruft_cb(name, path, walk->data);
-		}
-	} else if (walk->cruft_cb) {
-		rc = walk->cruft_cb(name, path, walk->data);
-	}
-	return rc;
+	/* The listing callback has already filtered dot entries. */
+	if (strlen(name) != algop->hexsz - 2 ||
+	    hex_to_bytes(oid.hash + 1, name, algop->rawsz - 1))
+		return walk->cruft_cb ? walk->cruft_cb(name, path, walk->data) : 0;
+	oid.hash[0] = nr;
+	oid_set_algo(&oid, algop);
+	memset(oid.hash + algop->rawsz, 0, GIT_MAX_RAWSZ - algop->rawsz);
+	return walk->obj_cb ? walk->obj_cb(&oid, path, walk->data) : 0;
 }
 
-static struct vfsi_object *vfsi_object_add(struct vfsi_source_context *ctx,
+static void vfsi_object_add(struct vfsi_source_context *ctx,
 					   const char *display_dir,
 					   char *display_path,
 					   const char *real_dir,
@@ -638,19 +628,14 @@ static struct vfsi_object *vfsi_object_add(struct vfsi_source_context *ctx,
 	if (obj->real_path != display_path)
 		strmap_put(&ctx->objects_by_path, obj->real_path, index_value);
 	{
-		struct strmap_entry *dir = strmap_get_entry(&ctx->objects_by_dir, display_dir);
-		struct vfsi_object_bucket *bucket;
-		if (!dir) {
+		struct vfsi_object_bucket *bucket = strmap_get(&ctx->objects_by_dir, display_dir);
+		if (!bucket) {
 			CALLOC_ARRAY(bucket, 1);
 			strmap_put(&ctx->objects_by_dir, display_dir, bucket);
-			dir = strmap_get_entry(&ctx->objects_by_dir, display_dir);
 		}
-		bucket = dir->value;
-		obj->display_dir = dir->key;
 		ALLOC_GROW(bucket->indices, bucket->nr + 1, bucket->alloc);
 		bucket->indices[bucket->nr++] = index;
 	}
-	return obj;
 }
 
 static bool loose_entry_cb(size_t index, const char *dir, const char *name,
@@ -1021,8 +1006,7 @@ static int vfsi_for_each_loose_file_locked(struct vfsi_source_context *ctx,
 			struct vfsi_dir_cursor *cursors[24] = { NULL };
 			for (i = 0; i < count; i++) {
 				const char *name = strrchr(dirs[start + i], '/') + 1;
-				unsigned nr = (hexval_table[(unsigned char)name[0]] << 4) |
-					hexval_table[(unsigned char)name[1]];
+				unsigned nr = fanout_number(name);
 				cursors[i] = walk.seeds[nr];
 				walk.seeds[nr] = NULL;
 			}
@@ -1057,8 +1041,7 @@ static int vfsi_for_each_loose_file_locked(struct vfsi_source_context *ctx,
 					reset_connection ? "unreplayed-suffix" : "unreplayed-group");
 			for (i = 0; i < native_count; i++) {
 				const char *name = strrchr(dirs[start + i], '/') + 1;
-				unsigned nr = (hexval_table[(unsigned char)name[0]] << 4) |
-					hexval_table[(unsigned char)name[1]];
+				unsigned nr = fanout_number(name);
 				*result = for_each_file_in_obj_subdir(nr, &path, algop,
 					obj_cb, cruft_cb, subdir_cb, data);
 				if (*result)
@@ -1084,18 +1067,16 @@ static int vfsi_for_each_loose_file_locked(struct vfsi_source_context *ctx,
 			const char *dir = display_dirs[start + i];
 			const char *name = strrchr(dir, '/') + 1;
 			size_t j;
-			unsigned nr;
+			unsigned nr = fanout_number(name);
 			struct vfsi_object_bucket *bucket = strmap_get(&ctx->objects_by_dir, dir);
 			for (j = 0; bucket && j < bucket->nr; j++) {
 				struct vfsi_object *obj = &ctx->objects[bucket->indices[j]];
-				*result = process_loose_entry(&walk, obj->display_dir, obj->name, obj->display_path);
+				*result = process_loose_entry(&walk, nr, obj->name, obj->display_path);
 				if (*result)
 					goto handled;
 			}
 			if (!subdir_cb)
 				continue;
-			nr = (hexval_table[(unsigned char)name[0]] << 4) |
-				hexval_table[(unsigned char)name[1]];
 			*result = subdir_cb(nr, dir, data);
 			if (*result)
 				goto handled;
