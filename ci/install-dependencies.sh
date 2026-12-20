@@ -111,8 +111,12 @@ ubuntu-*|i386/debian-*|debian-*)
 		echo "$(tput setaf 6)Git-LFS Version$(tput sgr0)"
 		git-lfs version
 
+		# Both Maven Central endpoints can rate-limit hosted runners.
 		wget -nv "https://repo.maven.apache.org/maven2/$JGIT_PATH" -O "$CUSTOM_PATH/jgit" ||
-		wget -nv "https://repo1.maven.org/maven2/$JGIT_PATH" -O "$CUSTOM_PATH/jgit"
+		wget -nv "https://repo1.maven.org/maven2/$JGIT_PATH" -O "$CUSTOM_PATH/jgit" ||
+		wget -nv "https://repo.eclipse.org/content/groups/releases/$JGIT_PATH" -O "$CUSTOM_PATH/jgit"
+		echo "764f272c3857da1acaa26689f187a5b38d6597f766c91db649300fd0b8225fa9  $CUSTOM_PATH/jgit" |
+		sha256sum -c -
 		chmod a+x "$CUSTOM_PATH/jgit"
 		echo "$(tput setaf 6)JGit Version$(tput sgr0)"
 		jgit version
