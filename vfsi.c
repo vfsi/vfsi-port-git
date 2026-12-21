@@ -738,8 +738,9 @@ static int vfsi_prefetch_budget(size_t *limit)
 	return 0;
 }
 
-static int vfsi_prefetch_object_data(struct vfsi_source_context *ctx, size_t *remaining)
+static int vfsi_prefetch_object_data(struct vfsi_walk *walk, size_t *remaining)
 {
+	struct vfsi_source_context *ctx = walk->ctx;
 	const char **paths;
 	size_t i = 0, planned = 0;
 	const size_t capacity = ctx->objects_nr < 4096 ? ctx->objects_nr : 4096;
@@ -757,7 +758,7 @@ static int vfsi_prefetch_object_data(struct vfsi_source_context *ctx, size_t *re
 			struct vfsi_object *obj = &ctx->objects[i++];
 			const char *name = obj->name;
 			size_t j, len = strlen(name);
-			if (obj->attrs.ftype != VFSI_NF4REG || (len != 38 && len != 62) ||
+			if (obj->attrs.ftype != VFSI_NF4REG || len != walk->algop->hexsz - 2 ||
 			    obj->attrs.size > ctx->data_limit - planned)
 				continue;
 			for (j = 0; j < len && hexval_table[(unsigned char)name[j]] >= 0; j++) {}
@@ -1061,7 +1062,7 @@ static int vfsi_for_each_loose_file_locked(struct vfsi_source_context *ctx,
 		}
 		if (!listed_ids)
 			vfsi_refresh_object_ids(ctx);
-		if (prefetch && prefetch_remaining && vfsi_prefetch_object_data(ctx, &prefetch_remaining))
+		if (prefetch && prefetch_remaining && vfsi_prefetch_object_data(&walk, &prefetch_remaining))
 			warning(_("vfsi: object prefetch unavailable; using ordinary reads"));
 		for (i = 0; i < count; i++) {
 			const char *dir = display_dirs[start + i];

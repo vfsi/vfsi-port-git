@@ -306,6 +306,13 @@ VFSI_TEST_GROUP_INCOMPLETE=2 VFSI_TEST_CALL_LOG="$fixture/calls" \
 diff -u "$fixture/expected" "$fixture/actual"
 test "$(grep -c '^group ' "$fixture/calls")" -ge 3
 grep -q 'vfsi: fanout group fallback .*replay=unreplayed-group' "$fixture/trace"
+# A hexadecimal name of the other object format is cruft, not read data.
+case "$("$binary" -C "$fixture" rev-parse --show-object-format)" in
+    sha1) width=62 ;;
+    sha256) width=38 ;;
+esac
+cruft="$fixture/.git/objects/00/$(printf "%0${width}d" 0)"
+: >"$cruft"
 # Content consumers still share one prefetch budget across fanout groups.
 : >"$fixture/calls"
 VFSI_TEST_CALL_LOG="$fixture/calls" VFSI_TRACE=1 VFSI_IMPL=dummy \
@@ -314,6 +321,8 @@ VFSI_TEST_CALL_LOG="$fixture/calls" VFSI_TRACE=1 VFSI_IMPL=dummy \
     "$binary" -C "$fixture" fsck --full --no-dangling >"$fixture/actual" 2>"$fixture/trace"
 grep -q 'vfsi: fanout cursors=retained' "$fixture/trace"
 awk '$1=="read-bytes" {bytes+=$2} END {if(bytes==0 || bytes>512) exit 1}' "$fixture/calls"
+if grep -q '^read-bytes 0$' "$fixture/calls"; then exit 1; fi
+rm "$cruft"
 # A cursor-listing export without its ownership/free companion must use paths.
 ${CC:-cc} -shared -fPIC -DVFSI_TEST_CURSOR_API -DVFSI_TEST_NO_CURSOR_FREE -I"$include" \
     "$repo/contrib/vfsi/test-proxy.c" -ldl -o "$fixture/partial-cursors.so"
