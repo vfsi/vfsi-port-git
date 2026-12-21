@@ -72,6 +72,13 @@ struct vfsi_object {
 	size_t data_len;
 };
 
+#define VFSI_FANOUT_BATCH 24
+
+struct vfsi_object_bucket {
+	size_t *indices;
+	size_t nr, alloc;
+};
+
 struct vfsi_source_context {
 	struct vfsi_fs *fs;
 	char *connection_key;
@@ -80,16 +87,11 @@ struct vfsi_source_context {
 	size_t objects_nr;
 	size_t objects_cap;
 	struct strmap objects_by_path;
-	struct strmap objects_by_dir;
+	struct vfsi_object_bucket buckets[VFSI_FANOUT_BATCH];
 	size_t data_bytes;
 	size_t data_limit;
 	pthread_mutex_t mutex;
 	int traversal_active;
-};
-
-struct vfsi_object_bucket {
-	size_t *indices;
-	size_t nr, alloc;
 };
 
 static int vfsi_prefetch_enabled(void)
@@ -102,15 +104,9 @@ static int vfsi_prefetch_enabled(void)
 static void vfsi_clear_objects(struct vfsi_source_context *ctx)
 {
 	size_t i;
-	struct hashmap_iter iter;
-	struct strmap_entry *entry;
-	strmap_for_each_entry(&ctx->objects_by_dir, &iter, entry) {
-		struct vfsi_object_bucket *bucket = entry->value;
-		free(bucket->indices);
-		free(bucket);
-	}
-	strmap_clear(&ctx->objects_by_dir, 0);
-
+	for (i = 0; i < ARRAY_SIZE(ctx->buckets); i++)
+		free(ctx->buckets[i].indices);
+	memset(ctx->buckets, 0, sizeof(ctx->buckets));
 	strmap_clear(&ctx->objects_by_path, 0);
 	for (i = 0; i < ctx->objects_nr; i++) {
 		if (ctx->objects[i].real_path != ctx->objects[i].display_path)
@@ -149,7 +145,6 @@ static struct vfsi_source_context *vfsi_source_context(struct odb_source *source
 		CALLOC_ARRAY(ctx, 1);
 		/* Object paths outlive the index; clear it before freeing objects. */
 		strmap_init_with_options(&ctx->objects_by_path, NULL, 0);
-		strmap_init(&ctx->objects_by_dir);
 		if (init_recursive_mutex(&ctx->mutex))
 			die_errno(_("vfsi: cannot initialize source mutex"));
 		loose->vfsi = ctx;
@@ -604,13 +599,14 @@ static int process_loose_entry(struct vfsi_walk *walk, unsigned nr,
 	return walk->obj_cb ? walk->obj_cb(&oid, path, walk->data) : 0;
 }
 
-static void vfsi_object_add(struct vfsi_source_context *ctx,
-					   const char *display_dir,
-					   char *display_path,
-					   const char *real_dir,
-					   const char *name,
-					   const struct vfsi_attrs *attrs)
+static void vfsi_object_add(struct vfsi_walk *walk, size_t slot,
+			    const char *real_dir, const char *name,
+			    const struct vfsi_attrs *attrs)
 {
+	struct vfsi_source_context *ctx = walk->ctx;
+	struct vfsi_object_bucket *bucket = &ctx->buckets[slot];
+	const char *display_dir = walk->ordered_display_dirs[slot];
+	char *display_path = xstrfmt("%s/%s", display_dir, name);
 	struct vfsi_object *obj;
 	size_t index = ctx->objects_nr;
 	void *index_value;
@@ -627,15 +623,8 @@ static void vfsi_object_add(struct vfsi_source_context *ctx,
 	strmap_put(&ctx->objects_by_path, obj->display_path, index_value);
 	if (obj->real_path != display_path)
 		strmap_put(&ctx->objects_by_path, obj->real_path, index_value);
-	{
-		struct vfsi_object_bucket *bucket = strmap_get(&ctx->objects_by_dir, display_dir);
-		if (!bucket) {
-			CALLOC_ARRAY(bucket, 1);
-			strmap_put(&ctx->objects_by_dir, display_dir, bucket);
-		}
-		ALLOC_GROW(bucket->indices, bucket->nr + 1, bucket->alloc);
-		bucket->indices[bucket->nr++] = index;
-	}
+	ALLOC_GROW(bucket->indices, bucket->nr + 1, bucket->alloc);
+	bucket->indices[bucket->nr++] = index;
 }
 
 static bool loose_entry_cb(size_t index, const char *dir, const char *name,
@@ -643,16 +632,11 @@ static bool loose_entry_cb(size_t index, const char *dir, const char *name,
 			   void *userdata)
 {
 	struct vfsi_walk *walk = userdata;
-	const char *display_dir = index < walk->batch_count ? walk->ordered_display_dirs[index] : NULL;
-	char *display_path;
-	if (!dir || !name || !vfsi_attrs_valid(attrs))
-		return false;
-	if (!display_dir)
+	if (index >= walk->batch_count || !dir || !name || !vfsi_attrs_valid(attrs))
 		return false;
 	if (!strcmp(name, ".") || !strcmp(name, ".."))
 		return true;
-	display_path = xstrfmt("%s/%s", display_dir, name);
-	vfsi_object_add(walk->ctx, display_dir, display_path, dir, name, attrs);
+	vfsi_object_add(walk, index, dir, name, attrs);
 	return true;
 }
 
@@ -993,8 +977,8 @@ static int vfsi_for_each_loose_file_locked(struct vfsi_source_context *ctx,
 
 	/* Stage, validate, replay, and release one bounded directory group.
 	 * Never replay a completed prefix if a later group's staging fails. */
-	for (start = 0; start < walk.subdirs.nr; start += 24) {
-		struct vfsi_listing_result results[24] = { { 0 } };
+	for (start = 0; start < walk.subdirs.nr; start += VFSI_FANOUT_BATCH) {
+		struct vfsi_listing_result results[VFSI_FANOUT_BATCH] = { { 0 } };
 		size_t count = walk.subdirs.nr - start;
 		int listed_ids = 0;
 		if (count > ARRAY_SIZE(results))
@@ -1004,7 +988,7 @@ static int vfsi_for_each_loose_file_locked(struct vfsi_source_context *ctx,
 		vfsi_clear_objects(ctx);
 #ifdef VFSI_DIRECTORY_CURSOR_IDS_VERSION
 		if (use_cursors) {
-			struct vfsi_dir_cursor *cursors[24] = { NULL };
+			struct vfsi_dir_cursor *cursors[VFSI_FANOUT_BATCH] = { NULL };
 			for (i = 0; i < count; i++) {
 				const char *name = strrchr(dirs[start + i], '/') + 1;
 				unsigned nr = fanout_number(name);
@@ -1069,8 +1053,8 @@ static int vfsi_for_each_loose_file_locked(struct vfsi_source_context *ctx,
 			const char *name = strrchr(dir, '/') + 1;
 			size_t j;
 			unsigned nr = fanout_number(name);
-			struct vfsi_object_bucket *bucket = strmap_get(&ctx->objects_by_dir, dir);
-			for (j = 0; bucket && j < bucket->nr; j++) {
+			struct vfsi_object_bucket *bucket = &ctx->buckets[i];
+			for (j = 0; j < bucket->nr; j++) {
 				struct vfsi_object *obj = &ctx->objects[bucket->indices[j]];
 				*result = process_loose_entry(&walk, nr, obj->name, obj->display_path);
 				if (*result)
