@@ -13,7 +13,6 @@
 #include <vfsi.h>
 #include <vfsi_mount.h>
 #include <vfsi_posix.h>
-#include <vfsi_prefetch.h>
 #include "contrib/vfsi/object-identity.h"
 
 static const char *vfsi_impl(void)
@@ -205,7 +204,7 @@ static int load_vfsi_bindings(const char *library)
 		goto unavailable;
 	}
 	if (vfsi_dynamic_load(&candidate, candidate.handle) ||
-	    !vfsi_has_directory_cursors(&candidate) || !candidate.vread_each)
+	    !vfsi_has_directory_cursors(&candidate) || !candidate.vprefetch_entries)
 		goto unavailable;
 
 	vfsi_runtime.bindings = candidate;
@@ -469,32 +468,6 @@ static struct vfsi_object *vfsi_find_object(struct vfsi_source_context *ctx,
 	return &ctx->objects[index];
 }
 
-static const char *vfsi_prefetch_entry(size_t index, const struct vfsi_attrs **attrs,
-				      void *userdata)
-{
-	struct vfsi_walk *walk = userdata;
-	struct vfsi_object *obj = &walk->ctx->objects[index];
-	size_t len = strlen(obj->name);
-	if (len != walk->algop->hexsz - 2)
-		return NULL;
-	for (size_t i = 0; i < len; i++)
-		if (hexval_table[(unsigned char)obj->name[i]] < 0)
-			return NULL;
-	*attrs = &obj->attrs;
-	return obj->real_path;
-}
-
-static void vfsi_store_indexed(size_t index, const unsigned char *data,
-			       size_t len, void *userdata)
-{
-	struct vfsi_walk *walk = userdata;
-	struct vfsi_object *obj = &walk->ctx->objects[index];
-	obj->data = xmalloc(len ? len : 1);
-	if (len)
-		memcpy(obj->data, data, len);
-	obj->data_len = len;
-}
-
 static int vfsi_prefetch_budget(size_t *limit)
 {
 	const char *setting = getenv("VFSI_PREFETCH_BYTES");
@@ -516,10 +489,27 @@ static int vfsi_prefetch_budget(size_t *limit)
 
 static int vfsi_prefetch_object_data(struct vfsi_walk *walk, size_t *remaining)
 {
-	size_t delivered = 0;
-	int rc = vfsi_vprefetch_entries(&vfsi_runtime.bindings, walk->ctx->fs,
-		walk->ctx->objects_nr, remaining, SIZE_MAX, vfsi_prefetch_entry,
-		vfsi_store_indexed, walk, &delivered);
+	struct vfsi_source_context *ctx = walk->ctx;
+	struct vfsi_prefetch_op *ops;
+	size_t delivered = 0, len = walk->algop->hexsz - 2;
+	int rc;
+
+	CALLOC_ARRAY(ops, ctx->objects_nr);
+	for (size_t i = 0; i < ctx->objects_nr; i++) {
+		struct vfsi_object *obj = &ctx->objects[i];
+		if (strlen(obj->name) != len || strspn(obj->name, "0123456789abcdefABCDEF") != len)
+			continue;
+		ops[i].path = obj->real_path;
+		ops[i].attrs = &obj->attrs;
+	}
+	rc = vfsi_runtime.bindings.vprefetch_entries(ctx->fs, ops, ctx->objects_nr,
+						   remaining, SIZE_MAX);
+	for (size_t i = 0; i < ctx->objects_nr; i++) {
+		ctx->objects[i].data = ops[i].data;
+		ctx->objects[i].data_len = ops[i].len;
+		delivered += !!ops[i].data;
+	}
+	free(ops);
 	if (getenv("VFSI_TRACE"))
 		fprintf(stderr, "vfsi: indexed prefetch count=%zu\n", delivered);
 	return rc;

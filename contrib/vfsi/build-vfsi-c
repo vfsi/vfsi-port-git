@@ -4,7 +4,7 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 source_dir=${VFSI_SDK_SOURCE:-"$HOME/vnfs/bindings/c"}
 build=${VFSI_BUILD_DIR:-"$root/build-vfsi-c"}
-for header in vfsi.h vfsi_dynamic.h vfsi_mount.h vfsi_posix.h vfsi_prefetch.h; do
+for header in vfsi.h vfsi_dynamic.h vfsi_mount.h vfsi_posix.h; do
     test -f "$source_dir/include/$header" || {
         echo "Set VFSI_SDK_SOURCE to the ABI v4 bindings/c directory (missing $header)" >&2
         exit 1

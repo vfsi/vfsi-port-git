@@ -37,19 +37,19 @@ int vfsi_nfs_open_mount_export(const char *a,const char *b,const char *c,vfsi_fs
     RESOLVE(vfsi_nfs_open_mount_export); return fn(a,b,c,out);
 }
 #ifndef VFSI_TEST_NO_PREFETCH
-struct read_forwarding { vfsi_indexed_read_paths_cb cb; void *data; };
-static void forward_read(size_t index, const unsigned char *bytes, size_t len, void *opaque) {
-    struct read_forwarding *state = opaque;
+int vfsi_vprefetch_entries(vfsi_fs *fs, vfsi_prefetch_op *ops, size_t count,
+			   size_t *remaining, size_t limit) {
+    RESOLVE(vfsi_vprefetch_entries);
+    int rc = fn(fs, ops, count, remaining, limit);
     const char *trace = getenv("VFSI_TEST_CALL_LOG");
-    if (trace) { FILE *file = fopen(trace,"a"); if (!file) abort();
-	fprintf(file,"read-bytes %zu\n",len); fclose(file); }
-    state->cb(index,bytes,len,state->data);
-}
-vfsi_result vfsi_vread_each(vfsi_fs *fs,const char *const *paths,size_t count,size_t total,
-				 size_t limit,vfsi_indexed_read_paths_cb cb,void *data,vfsi_result *results) {
-    RESOLVE(vfsi_vread_each);
-    struct read_forwarding state = {cb,data};
-    return fn(fs,paths,count,total,limit,forward_read,&state,results);
+    if (trace) {
+	FILE *file = fopen(trace, "a");
+	if (!file) abort();
+	for (size_t i = 0; i < count; i++)
+	    if (ops[i].data) fprintf(file, "read-bytes %zu\n", ops[i].len);
+	fclose(file);
+    }
+    return rc;
 }
 #endif
 #ifndef VFSI_TEST_NO_CURSOR_FREE
