@@ -11,7 +11,7 @@
 #include "thread-utils.h"
 #include "git-vfsi.h"
 #include <vfsi.h>
-#include <vfsi_dynamic.h>
+#include <vfsi_mount.h>
 #include <vfsi_posix.h>
 #include "contrib/vfsi/object-identity.h"
 
@@ -232,39 +232,10 @@ out:
 	return result;
 }
 
-struct vfsi_mount {
-	char *mountpoint;
-	char *host;
-	char *export_root;
-};
-
-static void vfsi_mount_clear(struct vfsi_mount *mount)
+static void mount_present(const char *host UNUSED, const char *export_root UNUSED,
+			  const char *point UNUSED, void *data)
 {
-	free(mount->mountpoint);
-	free(mount->host);
-	free(mount->export_root);
-	memset(mount, 0, sizeof(*mount));
-}
-
-static void collect_mount(const char *host, const char *export_root, const char *point, void *data)
-{
-	struct vfsi_mount *mount = data;
-	vfsi_mount_clear(mount);
-	mount->host = xstrdup(host);
-	mount->export_root = xstrdup(export_root);
-	mount->mountpoint = xstrdup(point);
-}
-
-static int vfsi_mount_for(const char *path, struct vfsi_mount *result)
-{
-	if (!vfsi_runtime.bindings.nfs_mount_info ||
-		vfsi_runtime.bindings.nfs_mount_info(path, collect_mount, result))
-		return 0;
-	if (!result->host || !result->export_root || !result->mountpoint) {
-		vfsi_mount_clear(result);
-		return 0;
-	}
-	return 1;
+	*(int *)data = 1;
 }
 
 /* Reuse only the same source namespace, credentials, and explicit settings.
@@ -293,104 +264,12 @@ static char *vfsi_connection_key(const char *path)
     return strbuf_detach(&key, NULL);
 }
 
-#ifdef __linux__
-static int vfsi_path_under(const char *path, const char *root)
-{
-	const char *suffix;
-
-	return !strcmp(root, "/") ||
-		(skip_prefix(path, root, &suffix) && (!*suffix || *suffix == '/'));
-}
-
-static int vfsi_decode_mountpoint(char *path)
-{
-	const char *src = path;
-	char *dest = path;
-
-	while (*src) {
-		if (*src != '\\') {
-			*dest++ = *src++;
-			continue;
-		}
-		if (skip_prefix(src, "\\040", &src))
-			*dest++ = ' ';
-		else if (skip_prefix(src, "\\011", &src))
-			*dest++ = '\t';
-		else if (skip_prefix(src, "\\012", &src))
-			*dest++ = '\n';
-		else if (skip_prefix(src, "\\134", &src))
-			*dest++ = '\\';
-		else
-			return 0;
-	}
-	*dest = '\0';
-	return *path == '/';
-}
-#endif
-
-/* The explicit SDK opener does not check the kernel mount namespace. */
-static int vfsi_explicit_mount_safe(const char *objects, const char *mount)
-{
-#ifdef __linux__
-	struct strbuf root = STRBUF_INIT, line = STRBUF_INIT;
-	FILE *table = NULL;
-	int safe = 0, covered = 0;
-
-	if (!strbuf_realpath(&root, mount, 0) || strcmp(root.buf, mount) ||
-	    !vfsi_path_under(objects, root.buf))
-		goto out;
-
-	table = fopen("/proc/self/mountinfo", "r");
-	if (!table)
-		goto out;
-
-	while (strbuf_getline_lf(&line, table) != EOF) {
-		char *point = line.buf, *end;
-		int i;
-
-		/* The mount point follows four space-delimited fields. */
-		for (i = 0; i < 4; i++) {
-			end = strchr(point, ' ');
-			if (!end)
-				goto out;
-			point = end + 1;
-		}
-		end = strchr(point, ' ');
-		if (!end)
-			goto out;
-		*end = '\0';
-		if (!vfsi_decode_mountpoint(point))
-			goto out;
-		if (vfsi_path_under(root.buf, point))
-			covered = 1;
-		else if (vfsi_path_under(point, objects) ||
-			 vfsi_path_under(objects, point))
-			goto out;
-	}
-	safe = covered && feof(table) && !ferror(table);
-out:
-	if (table)
-		fclose(table);
-	strbuf_release(&root);
-	strbuf_release(&line);
-	return safe;
-#else
-	(void)objects;
-	(void)mount;
-	return 0;
-#endif
-}
-
 /* Return zero for POSIX fallback; initialization has not run any callbacks. */
 static int open_vfsi(struct vfsi_source_context *ctx, const char *objects_path)
 {
 	vfsi_dynamic_api *b = &vfsi_runtime.bindings;
 	const char *impl = vfsi_impl();
 	const char *library = getenv("VFSI_LIBRARY");
-	struct vfsi_mount mount = { 0 };
-	const char *host_override;
-	const char *export_override;
-	const char *mount_override;
 	const char *local_root;
 	const char *local_mount;
 	int rc;
@@ -410,10 +289,10 @@ static int open_vfsi(struct vfsi_source_context *ctx, const char *objects_path)
 		int safe = !strcmp(impl, "local");
 
 		if (ctx->explicit_mount)
-			safe = vfsi_explicit_mount_safe(objects_path, ctx->explicit_mount);
-		else if (!safe)
-			safe = vfsi_mount_for(objects_path, &mount);
-		vfsi_mount_clear(&mount);
+			safe = vfsi_validate_mount(objects_path, ctx->explicit_mount, false);
+		else if (!safe && b->nfs_mount_info &&
+			 b->nfs_mount_info(objects_path, mount_present, &safe))
+			safe = 0;
 		if (safe) {
 			free(key);
 			return 1;
@@ -428,47 +307,15 @@ static int open_vfsi(struct vfsi_source_context *ctx, const char *objects_path)
 			return 0;
 		rc = b->dummy_open_mount(local_root, local_mount, &ctx->fs);
 	} else {
-		host_override = getenv("VFSI_HOST");
-		export_override = getenv("VFSI_EXPORT");
-		mount_override = getenv("VFSI_MOUNT");
-		if (!host_override && !export_override && !mount_override) {
-			/* Default discovery inherits security and rejects covering mounts.
-			 * An old adapter cannot do that safely: keep Git's POSIX path. */
-			if (!b->nfs_from_mount)
-				return 0;
-			rc = b->nfs_from_mount(objects_path, &ctx->fs);
-			if (!rc && getenv("VFSI_TRACE")) fprintf(stderr, "vfsi: connected\n");
-			return rc ? 0 : 1;
-		}
-		if (!b->nfs_open_mount_export) return 0;
-		if (!vfsi_mount_for(objects_path, &mount)) {
-			if (!mount_override || !export_override)
-				return 0;
-			mount.mountpoint = xstrdup(mount_override);
-			mount.export_root = xstrdup(export_override);
-			mount.host = xstrdup(host_override ? host_override : "127.0.0.1");
-		}
-		if (host_override) {
-			free(mount.host);
-			mount.host = xstrdup(host_override);
-		}
-		if (export_override) {
-			free(mount.export_root);
-			mount.export_root = xstrdup(export_override);
-		}
-		if (mount_override) {
-			free(mount.mountpoint);
-			mount.mountpoint = xstrdup(mount_override);
-		}
-		if (!vfsi_explicit_mount_safe(objects_path, mount.mountpoint)) {
-			vfsi_mount_clear(&mount);
+		struct vfsi_mount_options options = {
+			.host = getenv("VFSI_HOST"),
+			.export_root = getenv("VFSI_EXPORT"),
+			.mountpoint = getenv("VFSI_MOUNT"),
+		};
+		rc = vfsi_nfs_open_path(b, objects_path, &options, &ctx->fs,
+					&ctx->explicit_mount);
+		if (rc == EXDEV || (rc && !options.host && !options.export_root && !options.mountpoint))
 			return 0;
-		}
-		rc = b->nfs_open_mount_export(mount.host, mount.export_root,
-					      mount.mountpoint, &ctx->fs);
-		if (!rc)
-			ctx->explicit_mount = xstrdup(mount.mountpoint);
-		vfsi_mount_clear(&mount);
 	}
 	if (rc) {
 		warning(_("vfsi: open failed: %d"), rc);
