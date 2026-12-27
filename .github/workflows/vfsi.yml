@@ -24,7 +24,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: vmingchen/vnfs
-          ref: b13a7ab58cb1cf27a62448ccabce535bdca6d467
+          ref: d9a260768990f8e307f39cb4457242409ea33fd7
           path: .vnfs-sdk
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
