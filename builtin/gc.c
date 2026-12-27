@@ -1007,7 +1007,7 @@ static int loose_object_auto_condition(struct gc_config *cfg UNUSED)
 
 	return for_each_loose_file_in_source_with_flags(
 		the_repository->objects->source, loose_object_count,
-		NULL, NULL, &count, LOOSE_FILES_METADATA_ONLY);
+		NULL, NULL, &count, LOOSE_FILES_NAMES_ONLY);
 }
 
 static int bail_on_loose(const struct object_id *oid UNUSED,
@@ -1042,7 +1042,7 @@ static int pack_loose(struct maintenance_run_opts *opts)
 	 */
 	if (!for_each_loose_file_in_source_with_flags(
 		    r->objects->source, bail_on_loose, NULL, NULL, NULL,
-		    LOOSE_FILES_METADATA_ONLY))
+		    LOOSE_FILES_NAMES_ONLY))
 		return 0;
 
 	pack_proc.git_cmd = 1;
@@ -1082,7 +1082,7 @@ static int pack_loose(struct maintenance_run_opts *opts)
 
 	for_each_loose_file_in_source_with_flags(
 		r->objects->source, write_loose_object_to_stdin,
-		NULL, NULL, &data, LOOSE_FILES_METADATA_ONLY);
+		NULL, NULL, &data, LOOSE_FILES_NAMES_ONLY);
 
 	fclose(data.in);
 

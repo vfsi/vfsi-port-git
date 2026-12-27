@@ -50,7 +50,7 @@ void prune_packed_objects(struct repository *r, int opts)
 
 	for_each_loose_file_in_source_with_flags(r->objects->source,
 						prune_object, NULL, prune_subdir,
-						&cb_data, LOOSE_FILES_METADATA_ONLY);
+						&cb_data, LOOSE_FILES_NAMES_ONLY);
 
 	/* Ensure we show 100% before finishing progress */
 	display_progress(progress, 256);

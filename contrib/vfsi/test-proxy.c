@@ -105,9 +105,12 @@ static bool forward_entry(size_t index, const char *dir, const char *name, const
 int vfsi_listdirs(vfsi_fs *fs,const char *const *paths,size_t count,const vfsi_listing_options *options,vfsi_indexed_listdir_cb cb,void *data,vfsi_listing_result *results) {
     RESOLVE(vfsi_listdirs);
     struct forwarding state = { cb, data };
+    if (getenv("VFSI_TEST_NAMES_ONLY") && options->attributes != (VFSI_ATTR_MODE | VFSI_ATTR_FILEID))
+	abort();
     int rc = fn(fs,paths,count,options,forward_entry,&state,results);
     const char *freshen = getenv("VFSI_TEST_FRESHEN");
     if (!rc && freshen && utimensat(AT_FDCWD, freshen, NULL, 0)) abort();
+    if (!rc && count && getenv("VFSI_TEST_BAD_COUNT")) results[0].delivered++;
     if (getenv("VFSI_TEST_PARTIAL")) {
 	for (size_t i=0;i<count;i++) results[i].completion=0;
 	return EFBIG;
@@ -138,9 +141,10 @@ int vfsi_listdirs_from_cursors_with_ids(vfsi_fs *fs,const char *const *paths,
     const char *name = strrchr(paths[0],'/');
     int fanout = name && strlen(name+1)==2;
     const char *trace = getenv("VFSI_TEST_CALL_LOG");
-    /* The initial scan needs only types. Object listings still need sizes. */
-    if (!options || (fanout ? !(options->attributes & VFSI_ATTR_SIZE)
-			     : options->attributes != VFSI_ATTR_MODE))
+    /* Only callbacks that use stat or payloads need object sizes. */
+    if (!options || (!fanout && options->attributes != VFSI_ATTR_MODE) ||
+	(fanout && !(options->attributes & VFSI_ATTR_FILEID)) ||
+	(fanout && !getenv("VFSI_TEST_NAMES_ONLY") && !(options->attributes & VFSI_ATTR_SIZE)))
 	abort();
     if (fanout) {
 	const char *failure = getenv("VFSI_TEST_GROUP_FAIL");
@@ -157,6 +161,9 @@ int vfsi_listdirs_from_cursors_with_ids(vfsi_fs *fs,const char *const *paths,
 	if (incomplete && group==(unsigned)atoi(incomplete)) return 0;
     }
     struct cursor_forwarding state={cb,data};
-    return fn(fs,paths,cursors,count,options,forward_cursor,&state,results);
+    int rc = fn(fs,paths,cursors,count,options,forward_cursor,&state,results);
+    if (!rc && !fanout && getenv("VFSI_TEST_BAD_ROOT_COUNT"))
+	results[0].delivered++;
+    return rc;
 }
 #endif

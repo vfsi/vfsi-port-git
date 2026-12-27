@@ -494,13 +494,13 @@ struct vfsi_walk {
 	each_loose_cruft_fn *cruft_cb;
 	each_loose_subdir_fn *subdir_cb;
 	void *data;
-	struct strvec subdirs;
-	struct strvec display_subdirs;
+	unsigned char present[256];
 	const char *display_root;
-	const char *real_root;
 	const char **ordered_display_dirs;
 	size_t batch_count;
+	size_t root_rows;
 	int root_rejected;
+	int names_only;
 #ifdef VFSI_DIRECTORY_CURSOR_IDS_VERSION
 	struct vfsi_dir_cursor *seeds[256];
 #endif
@@ -526,19 +526,12 @@ static unsigned fanout_number(const char *name)
 		hexval_table[(unsigned char)name[1]];
 }
 
-static int cmp_subdir_ptr(const void *a, const void *b)
-{
-	const char *const *pa = a;
-	const char *const *pb = b;
-
-	return strcmp(*pa, *pb);
-}
-
 static bool collect_subdir_cb(const char *name, const struct vfsi_attrs *attrs,
 			      void *userdata)
 {
 	struct vfsi_walk *walk = userdata;
 
+	walk->root_rows++;
 	if (name && !is_hexpair(name))
 		return true;
 	/* Git's native fanout scan follows directory symlinks and reports
@@ -547,11 +540,11 @@ static bool collect_subdir_cb(const char *name, const struct vfsi_attrs *attrs,
 		walk->root_rejected = 1;
 		return false;
 	}
-	strvec_pushf(&walk->subdirs, "%s%s%s", walk->real_root,
-		     ends_with(walk->real_root, "/") ? "" : "/", name);
-	if (walk->display_root)
-		strvec_pushf(&walk->display_subdirs, "%s%s%s", walk->display_root,
-			     ends_with(walk->display_root, "/") ? "" : "/", name);
+	if (walk->present[fanout_number(name)]) {
+		walk->root_rejected = 1;
+		return false;
+	}
+	walk->present[fanout_number(name)] = 1;
 	return true;
 }
 
@@ -562,18 +555,11 @@ static bool collect_subdir_cursor_cb(size_t index, const char *dir, const char *
 				     struct vfsi_dir_cursor *child, void *userdata)
 {
 	struct vfsi_walk *walk = userdata;
-	size_t before = walk->subdirs.nr;
 	int ok = index == 0 && dir && id && collect_subdir_cb(name, attrs, userdata);
-	if (ok && walk->subdirs.nr > before) {
-		unsigned nr = fanout_number(name);
-		if (walk->seeds[nr]) {
-			vfsi_runtime.bindings.dir_cursor_free(child);
-			return false;
-		}
-		walk->seeds[nr] = child;
-	} else {
+	if (ok && is_hexpair(name))
+		walk->seeds[fanout_number(name)] = child;
+	else
 		vfsi_runtime.bindings.dir_cursor_free(child);
-	}
 	return ok;
 }
 
@@ -616,13 +602,15 @@ static void vfsi_object_add(struct vfsi_walk *walk, size_t slot,
 	memset(obj, 0, sizeof(*obj));
 	obj->display_path = display_path;
 	obj->name = strrchr(obj->display_path, '/') + 1;
-	obj->real_path = !strcmp(display_dir, real_dir) ? display_path :
-		xstrfmt("%s/%s", real_dir, name);
-	obj->attrs = *attrs;
-	index_value = (void *)(uintptr_t)(index + 1);
-	strmap_put(&ctx->objects_by_path, obj->display_path, index_value);
-	if (obj->real_path != display_path)
-		strmap_put(&ctx->objects_by_path, obj->real_path, index_value);
+	if (!walk->names_only) {
+		obj->real_path = !strcmp(display_dir, real_dir) ? display_path :
+			xstrfmt("%s/%s", real_dir, name);
+		obj->attrs = *attrs;
+		index_value = (void *)(uintptr_t)(index + 1);
+		strmap_put(&ctx->objects_by_path, obj->display_path, index_value);
+		if (obj->real_path != display_path)
+			strmap_put(&ctx->objects_by_path, obj->real_path, index_value);
+	}
 	ALLOC_GROW(bucket->indices, bucket->nr + 1, bucket->alloc);
 	bucket->indices[bucket->nr++] = index;
 }
@@ -898,6 +886,7 @@ static int vfsi_for_each_loose_file_locked(struct vfsi_source_context *ctx,
 {
 	struct vfsi_walk walk = {
 		.ctx = ctx,
+		.names_only = !!(flags & LOOSE_FILES_NAMES_ONLY),
 		.algop = algop,
 		.obj_cb = obj_cb,
 		.cruft_cb = cruft_cb,
@@ -906,7 +895,10 @@ static int vfsi_for_each_loose_file_locked(struct vfsi_source_context *ctx,
 	};
 	char *real_objects;
 	size_t i, start, prefetch_remaining = 0;
-	const char **dirs = NULL, **display_dirs = NULL;
+	struct strvec paths = STRVEC_INIT, display = STRVEC_INIT;
+	const char **dirs, **display_dirs;
+	unsigned char fanouts[256];
+	size_t nr_fanouts = 0;
 	int rc, use_cursors = 0, root_incomplete = 0, reset_connection = 0;
 	int prefetch;
 	struct vfsi_listing_options options = {
@@ -922,15 +914,14 @@ static int vfsi_for_each_loose_file_locked(struct vfsi_source_context *ctx,
 	if (!real_objects)
 		return 0;
 	vfsi_clear_objects(ctx);
-	walk.real_root = real_objects;
 	if (strcmp(objects_dir, real_objects))
 		walk.display_root = objects_dir;
-	strvec_init(&walk.subdirs);
-	strvec_init(&walk.display_subdirs);
 	rc = open_vfsi(ctx, real_objects);
 	if (rc <= 0)
 		goto out;
-	prefetch = !(flags & LOOSE_FILES_METADATA_ONLY) &&
+	if (walk.names_only)
+		options.attributes = VFSI_ATTR_MODE | VFSI_ATTR_FILEID;
+	prefetch = !walk.names_only && !(flags & LOOSE_FILES_METADATA_ONLY) &&
 		vfsi_prefetch_enabled() &&
 		vfsi_runtime.bindings.read_paths_with_limit;
 	if (prefetch && vfsi_prefetch_budget(&prefetch_remaining)) {
@@ -950,7 +941,8 @@ static int vfsi_for_each_loose_file_locked(struct vfsi_source_context *ctx,
 		rc = vfsi_runtime.bindings.listdirs_from_cursors_with_ids(ctx->fs,
 			&root, &cursor, 1, &root_options, collect_subdir_cursor_cb, &walk, &listing);
 		vfsi_free_cursors(&vfsi_runtime.bindings, &cursor, 1);
-		root_incomplete = listing.completion != 1;
+		root_incomplete = listing.completion != VFSI_LISTING_COMPLETE ||
+			listing.delivered != walk.root_rows;
 	} else
 #endif
 		rc = vfsi_runtime.bindings.listdir(ctx->fs, real_objects, collect_subdir_cb, &walk);
@@ -960,44 +952,46 @@ static int vfsi_for_each_loose_file_locked(struct vfsi_source_context *ctx,
 		rc = 0;
 		goto out;
 	}
-	if (!walk.subdirs.nr) {
-		rc = 1;
-		goto out;
-	}
-
-	/* Canonical operands share one sorted fanout vector. Otherwise both
-	 * vectors have fixed prefixes and identical two-digit suffixes. */
-	dirs = walk.subdirs.v;
-	QSORT(dirs, walk.subdirs.nr, cmp_subdir_ptr);
-	display_dirs = dirs;
-	if (walk.display_root) {
-		display_dirs = walk.display_subdirs.v;
-		QSORT(display_dirs, walk.display_subdirs.nr, cmp_subdir_ptr);
-	}
+	/* Git visits the 256 possible fanouts in numeric order. Keep both
+	 * path spellings and cursor indices aligned without sorting strings. */
+	for (i = 0; i < ARRAY_SIZE(walk.present); i++)
+		if (walk.present[i])
+			fanouts[nr_fanouts++] = i;
 
 	/* Stage, validate, replay, and release one bounded directory group.
 	 * Never replay a completed prefix if a later group's staging fails. */
-	for (start = 0; start < walk.subdirs.nr; start += VFSI_FANOUT_BATCH) {
+	for (start = 0; start < nr_fanouts; start += VFSI_FANOUT_BATCH) {
 		struct vfsi_listing_result results[VFSI_FANOUT_BATCH] = { { 0 } };
-		size_t count = walk.subdirs.nr - start;
+		size_t count = nr_fanouts - start;
 		int listed_ids = 0;
 		if (count > ARRAY_SIZE(results))
 			count = ARRAY_SIZE(results);
 		walk.batch_count = count;
-		walk.ordered_display_dirs = display_dirs + start;
+		strvec_clear(&paths);
+		strvec_clear(&display);
+		for (i = 0; i < count; i++) {
+			unsigned nr = fanouts[start + i];
+			strvec_pushf(&paths, "%s%s%02x", real_objects,
+				     ends_with(real_objects, "/") ? "" : "/", nr);
+			if (walk.display_root)
+				strvec_pushf(&display, "%s%s%02x", objects_dir,
+					     ends_with(objects_dir, "/") ? "" : "/", nr);
+		}
+		dirs = paths.v;
+		display_dirs = walk.display_root ? display.v : dirs;
+		walk.ordered_display_dirs = display_dirs;
 		vfsi_clear_objects(ctx);
 #ifdef VFSI_DIRECTORY_CURSOR_IDS_VERSION
 		if (use_cursors) {
 			struct vfsi_dir_cursor *cursors[VFSI_FANOUT_BATCH] = { NULL };
 			for (i = 0; i < count; i++) {
-				const char *name = strrchr(dirs[start + i], '/') + 1;
-				unsigned nr = fanout_number(name);
+				unsigned nr = fanouts[start + i];
 				cursors[i] = walk.seeds[nr];
 				walk.seeds[nr] = NULL;
 			}
 			listed_ids = 1;
 			rc = vfsi_runtime.bindings.listdirs_from_cursors_with_ids(ctx->fs,
-				dirs + start, cursors, count, &options,
+				dirs, cursors, count, &options,
 				loose_entry_cursor_ids_cb, &walk, results);
 			vfsi_free_cursors(&vfsi_runtime.bindings, cursors, count);
 		} else
@@ -1005,19 +999,20 @@ static int vfsi_for_each_loose_file_locked(struct vfsi_source_context *ctx,
 #ifdef VFSI_LISTDIR_IDS_VERSION
 		if (vfsi_runtime.bindings.listdirs_with_ids) {
 			listed_ids = 1;
-			rc = vfsi_runtime.bindings.listdirs_with_ids(ctx->fs, dirs + start, count,
+			rc = vfsi_runtime.bindings.listdirs_with_ids(ctx->fs, dirs, count,
 				&options, loose_entry_ids_cb, &walk, results);
 		} else
 #endif
-			rc = vfsi_runtime.bindings.listdirs(ctx->fs, dirs + start, count,
+			rc = vfsi_runtime.bindings.listdirs(ctx->fs, dirs, count,
 				&options, loose_entry_cb, &walk, results);
 		reset_connection = vfsi_connection_failed(rc);
 		for (i = 0; !rc && i < count; i++)
-			if (results[i].completion != 1)
+			if (results[i].completion != VFSI_LISTING_COMPLETE ||
+			    results[i].delivered != ctx->buckets[i].nr)
 				rc = EIO;
 		if (rc) {
 			struct strbuf path = STRBUF_INIT;
-			size_t native_count = reset_connection ? walk.subdirs.nr - start : count;
+			size_t native_count = reset_connection ? nr_fanouts - start : count;
 			vfsi_clear_objects(ctx);
 			strbuf_addstr(&path, objects_dir);
 			if (getenv("VFSI_TRACE"))
@@ -1025,8 +1020,7 @@ static int vfsi_for_each_loose_file_locked(struct vfsi_source_context *ctx,
 					start, native_count, rc,
 					reset_connection ? "unreplayed-suffix" : "unreplayed-group");
 			for (i = 0; i < native_count; i++) {
-				const char *name = strrchr(dirs[start + i], '/') + 1;
-				unsigned nr = fanout_number(name);
+				unsigned nr = fanouts[start + i];
 				*result = for_each_file_in_obj_subdir(nr, &path, algop,
 					obj_cb, cruft_cb, subdir_cb, data);
 				if (*result)
@@ -1044,15 +1038,14 @@ static int vfsi_for_each_loose_file_locked(struct vfsi_source_context *ctx,
 			if (use_cursors)
 				fprintf(stderr, "vfsi: fanout cursors=retained count=%zu\n", count);
 		}
-		if (!listed_ids)
+		if (!walk.names_only && !listed_ids)
 			vfsi_refresh_object_ids(ctx);
 		if (prefetch && prefetch_remaining && vfsi_prefetch_object_data(&walk, &prefetch_remaining))
 			warning(_("vfsi: object prefetch unavailable; using ordinary reads"));
 		for (i = 0; i < count; i++) {
-			const char *dir = display_dirs[start + i];
-			const char *name = strrchr(dir, '/') + 1;
+			const char *dir = display_dirs[i];
 			size_t j;
-			unsigned nr = fanout_number(name);
+			unsigned nr = fanouts[start + i];
 			struct vfsi_object_bucket *bucket = &ctx->buckets[i];
 			for (j = 0; j < bucket->nr; j++) {
 				struct vfsi_object *obj = &ctx->objects[bucket->indices[j]];
@@ -1075,8 +1068,8 @@ out:
 #endif
 	if (reset_connection)
 		vfsi_close_connection(ctx);
-	strvec_clear(&walk.subdirs);
-	strvec_clear(&walk.display_subdirs);
+	strvec_clear(&paths);
+	strvec_clear(&display);
 	free(real_objects);
 	return rc;
 }

@@ -36,13 +36,13 @@ grep -q 'vfsi: cannot load ' "$fixture/trace"
 if grep -q 'vfsi: listdirs completed' "$fixture/trace"; then exit 1; fi
 
 # A loaded-but-incompatible adapter must not silently masquerade as acceleration.
-include=${VFSI_INCLUDE:-"$repo/build-vfsi-c/vfsi-c-0.3.42/sdk/include"}
+include=${VFSI_INCLUDE:-"$repo/build-vfsi-c/vfsi-c-0.3.43/sdk/include"}
 ${CC:-cc} -Wall -Wextra -Werror -I"$include" -I"$repo/contrib/vfsi" \
     "$repo/contrib/vfsi/test-identity.c" -o "$fixture/test-identity"
 "$fixture/test-identity"
 ${CC:-cc} -shared -fPIC -I"$include" "$repo/contrib/vfsi/test-proxy.c" -ldl -o "$fixture/proxy.so"
 export VFSI_TEST_REAL_LIBRARY="$library"
-for fault in VFSI_TEST_BAD_ABI VFSI_TEST_PARTIAL VFSI_TEST_BAD_INDEX; do
+for fault in VFSI_TEST_BAD_ABI VFSI_TEST_PARTIAL VFSI_TEST_BAD_COUNT VFSI_TEST_BAD_INDEX; do
     env "$fault=1" VFSI_TRACE=1 VFSI_IMPL=dummy VFSI_LIBRARY="$fixture/proxy.so" VFSI_ROOT="$fixture" VFSI_MOUNT="$fixture" \
 	"$binary" -C "$fixture" count-objects -v >"$fixture/actual" 2>"$fixture/trace"
     diff -u "$fixture/expected" "$fixture/actual"
@@ -270,6 +270,13 @@ printf 'not an object\n' > "$fixture/.git/objects/AB/garbage"
 VFSI_IMPL=off "$binary" -C "$fixture" count-objects -v >"$fixture/expected"
 ${CC:-cc} -shared -fPIC -DVFSI_TEST_CURSOR_API -I"$include" \
     "$repo/contrib/vfsi/test-proxy.c" -ldl -o "$fixture/cursors.so"
+# A complete root with an inconsistent delivery count cannot seed fanouts.
+VFSI_TEST_BAD_ROOT_COUNT=1 VFSI_TRACE=1 VFSI_IMPL=dummy VFSI_LIBRARY="$fixture/cursors.so" \
+    VFSI_ROOT="$fixture" VFSI_MOUNT="$fixture" \
+    "$binary" -C "$fixture" count-objects -v >"$fixture/actual" 2>"$fixture/trace"
+diff -u "$fixture/expected" "$fixture/actual"
+if grep -q 'vfsi: listdirs completed' "$fixture/trace"; then exit 1; fi
+
 for failure in 0 1 2 11; do
     : >"$fixture/calls"
     VFSI_TEST_GROUP_FAIL=$failure VFSI_TEST_CALL_LOG="$fixture/calls" \
@@ -347,7 +354,7 @@ fi
 "$binary" -C "$fixture" pack-objects --all "$fixture/.git/objects/pack/pack" </dev/null >/dev/null
 VFSI_IMPL=off "$binary" -C "$fixture" prune-packed -n >"$fixture/native-prune"
 grep -q '^rm -f ' "$fixture/native-prune"
-VFSI_TEST_CALL_LOG="$fixture/metadata-reads" VFSI_TRACE=1 VFSI_IMPL=dummy \
+VFSI_TEST_NAMES_ONLY=1 VFSI_TEST_CALL_LOG="$fixture/metadata-reads" VFSI_TRACE=1 VFSI_IMPL=dummy \
     VFSI_LIBRARY="$fixture/proxy.so" VFSI_ROOT="$fixture" VFSI_MOUNT="$fixture" \
     VFSI_PREFETCH_OBJECTS=1 \
     "$binary" -C "$fixture" prune-packed -n >"$fixture/vector-prune" 2>"$fixture/trace"
@@ -357,7 +364,7 @@ sort "$fixture/vector-prune" >"$fixture/vector-prune-sorted"
 diff -u "$fixture/native-prune-sorted" "$fixture/vector-prune-sorted"
 test ! -e "$fixture/metadata-reads"
 
-VFSI_TEST_CALL_LOG="$fixture/metadata-reads" VFSI_TRACE=1 VFSI_IMPL=dummy \
+VFSI_TEST_NAMES_ONLY=1 VFSI_TEST_CALL_LOG="$fixture/metadata-reads" VFSI_TRACE=1 VFSI_IMPL=dummy \
     VFSI_LIBRARY="$fixture/proxy.so" VFSI_ROOT="$fixture" VFSI_MOUNT="$fixture" \
     VFSI_PREFETCH_OBJECTS=1 \
     "$binary" -C "$fixture" -c maintenance.loose-objects.auto=1 \

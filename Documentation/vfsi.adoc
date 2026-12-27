@@ -1,13 +1,13 @@
 VFSI integration
 ================
 
-This port uses the published `vfsi-c` 0.3.42 SDK and VFSI C ABI v3,
+This port uses the published `vfsi-c` 0.3.43 SDK and VFSI C ABI v3,
 including inline listing identities. Fetch and build it from crates.io with:
 
 ------------
 contrib/vfsi/build-vfsi-c
 make USE_VFSI=YesPlease \
-    VFSI_CFLAGS="-I$PWD/build-vfsi-c/vfsi-c-0.3.42/sdk/include" \
+    VFSI_CFLAGS="-I$PWD/build-vfsi-c/vfsi-c-0.3.43/sdk/include" \
     NO_CURL=YesPlease NO_GETTEXT=YesPlease NO_TCLTK=YesPlease git
 ------------
 
@@ -17,7 +17,7 @@ to its locked, registry-only SDK installer. The published manifest is unchanged;
 the shared library are installed together, with the library at:
 
 ------------
-$PWD/build-vfsi-c/vfsi-c-0.3.42/sdk/lib/libvfsi_c.so
+$PWD/build-vfsi-c/vfsi-c-0.3.43/sdk/lib/libvfsi_c.so
 ------------
 
 At runtime, set `VFSI_IMPL` to `nfs` or `dummy` and point `VFSI_LIBRARY` at
@@ -33,6 +33,9 @@ when Linux mount information confirms that the mapping covers the object
 directory without a nested mount in its path or subtree. Git rechecks
 that mapping before reusing the connection.
 Direct access does not share the kernel client's caches.
+
+Prune-packed and loose-object maintenance need only names. They skip the
+stat cache and payload prefetch, requesting type and file ID for validation.
 
 `VFSI_PREFETCH_OBJECTS=1` enables prefetch for object readers when the adapter
 supports byte-limited reads.

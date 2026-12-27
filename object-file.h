@@ -70,6 +70,8 @@ int for_each_loose_file_in_source(struct odb_source *source,
 				  void *data);
 /* The callback needs object metadata only, so skip VFSI payload prefetch. */
 #define LOOSE_FILES_METADATA_ONLY (1u << 0)
+/* No callback consumes cached stat fields or contents. */
+#define LOOSE_FILES_NAMES_ONLY (1u << 1)
 int for_each_loose_file_in_source_with_flags(struct odb_source *source,
 					   each_loose_object_fn obj_cb,
 					   each_loose_cruft_fn cruft_cb,
