@@ -75,7 +75,13 @@ int vfsi_read_paths(vfsi_fs *fs,const char *const *paths,size_t count,vfsi_read_
     RESOLVE(vfsi_read_paths);
     return fn(fs,paths,count,cb,data);
 }
-#ifndef VFSI_TEST_LEGACY_PREFETCH
+#ifdef VFSI_TEST_INDEXED_ONLY
+vfsi_result vfsi_read_paths_each(vfsi_fs *fs,const char *const *paths,size_t count,size_t total,
+				 size_t limit,vfsi_indexed_read_paths_cb cb,void *data,vfsi_result *results) {
+    RESOLVE(vfsi_read_paths_each);
+    return fn(fs, paths, count, total, limit, cb, data, results);
+}
+#elif !defined(VFSI_TEST_LEGACY_PREFETCH)
 struct read_forwarding { vfsi_read_paths_cb cb; void *data; };
 static bool forward_read(const char *path, const unsigned char *bytes, size_t len, void *opaque) {
     struct read_forwarding *state = opaque;

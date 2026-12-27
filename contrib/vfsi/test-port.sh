@@ -42,6 +42,13 @@ ${CC:-cc} -Wall -Wextra -Werror -I"$include" -I"$repo/contrib/vfsi" \
 "$fixture/test-identity"
 ${CC:-cc} -shared -fPIC -I"$include" "$repo/contrib/vfsi/test-proxy.c" -ldl -o "$fixture/proxy.so"
 export VFSI_TEST_REAL_LIBRARY="$library"
+if grep -q '^#define VFSI_READ_PATHS_EACH_VERSION' "$include/vfsi.h"; then
+    ${CC:-cc} -shared -fPIC -I"$include" -DVFSI_TEST_INDEXED_ONLY \
+	"$repo/contrib/vfsi/test-proxy.c" -ldl -o "$fixture/indexed.so"
+    VFSI_TRACE=1 VFSI_IMPL=local VFSI_LIBRARY="$fixture/indexed.so" VFSI_PREFETCH_OBJECTS=1 \
+	VFSI_ROOT="$fixture" VFSI_MOUNT="$fixture" "$binary" -C "$fixture" fsck --full 2>"$fixture/trace"
+    grep -q 'indexed prefetch count=' "$fixture/trace"
+fi
 for fault in VFSI_TEST_BAD_ABI VFSI_TEST_PARTIAL VFSI_TEST_BAD_COUNT VFSI_TEST_BAD_INDEX; do
     env "$fault=1" VFSI_TRACE=1 VFSI_IMPL=dummy VFSI_LIBRARY="$fixture/proxy.so" VFSI_ROOT="$fixture" VFSI_MOUNT="$fixture" \
 	"$binary" -C "$fixture" count-objects -v >"$fixture/actual" 2>"$fixture/trace"

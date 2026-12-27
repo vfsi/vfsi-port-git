@@ -687,12 +687,10 @@ static struct vfsi_object *vfsi_find_object(struct vfsi_source_context *ctx,
 	return &ctx->objects[index];
 }
 
-static bool vfsi_store_read_paths_cb(const char *path,
-				     const unsigned char *data,
-				     size_t len, void *userdata)
+static bool vfsi_store_object(struct vfsi_source_context *ctx,
+			      struct vfsi_object *obj,
+			      const unsigned char *data, size_t len)
 {
-	struct vfsi_source_context *ctx = userdata;
-	struct vfsi_object *obj = vfsi_find_object(ctx, path);
 	if (!obj)
 		return true;
 	if (len > ctx->data_limit - ctx->data_bytes)
@@ -704,6 +702,29 @@ static bool vfsi_store_read_paths_cb(const char *path,
 	ctx->data_bytes += len;
 	return true;
 }
+
+static bool vfsi_store_read_paths_cb(const char *path, const unsigned char *data,
+				    size_t len, void *userdata)
+{
+	struct vfsi_source_context *ctx = userdata;
+	return vfsi_store_object(ctx, vfsi_find_object(ctx, path), data, len);
+}
+
+#ifdef VFSI_READ_PATHS_EACH_VERSION
+struct vfsi_read_batch {
+	struct vfsi_source_context *ctx;
+	struct vfsi_object **objects;
+	size_t count;
+};
+
+static void vfsi_store_indexed(size_t i, const unsigned char *data,
+			       size_t len, void *userdata)
+{
+	struct vfsi_read_batch *batch = userdata;
+	if (i < batch->count)
+		vfsi_store_object(batch->ctx, batch->objects[i], data, len);
+}
+#endif
 
 static int vfsi_prefetch_budget(size_t *limit)
 {
@@ -731,6 +752,14 @@ static int vfsi_prefetch_object_data(struct vfsi_walk *walk, size_t *remaining)
 	size_t i = 0, planned = 0;
 	const size_t capacity = ctx->objects_nr < 4096 ? ctx->objects_nr : 4096;
 	int rc = 0;
+#ifdef VFSI_READ_PATHS_EACH_VERSION
+	struct vfsi_read_batch batch = { .ctx = ctx };
+	struct vfsi_result *results = NULL;
+	if (capacity && vfsi_runtime.bindings.read_paths_each) {
+		ALLOC_ARRAY(batch.objects, capacity);
+		ALLOC_ARRAY(results, capacity);
+	}
+#endif
 	ctx->data_limit = *remaining;
 
 	if (!ctx->objects_nr)
@@ -751,16 +780,41 @@ static int vfsi_prefetch_object_data(struct vfsi_walk *walk, size_t *remaining)
 			if (j != len)
 				continue;
 			planned += obj->attrs.size;
+#ifdef VFSI_READ_PATHS_EACH_VERSION
+			if (results)
+				batch.objects[count] = obj;
+#endif
 			paths[count++] = obj->real_path;
 		}
 		if (!count)
 			break;
+#ifdef VFSI_READ_PATHS_EACH_VERSION
+		if (results) {
+			struct vfsi_result status;
+			batch.count = count;
+			status = vfsi_runtime.bindings.read_paths_each(ctx->fs, paths, count,
+				ctx->data_limit - ctx->data_bytes, SIZE_MAX,
+				vfsi_store_indexed, &batch, results);
+			/* Only successes populate the cache. Other objects use ordinary reads. */
+			if (status.category != VFSI_ERROR_NONE) {
+				rc = EIO;
+				break;
+			}
+			if (getenv("VFSI_TRACE"))
+				fprintf(stderr, "vfsi: indexed prefetch count=%zu\n", count);
+			continue;
+		}
+#endif
 		rc = vfsi_runtime.bindings.read_paths_with_limit(ctx->fs,
 			paths, count,
 			ctx->data_limit - ctx->data_bytes, vfsi_store_read_paths_cb, ctx);
 		if (rc)
 			break;
 	}
+#ifdef VFSI_READ_PATHS_EACH_VERSION
+	free(batch.objects);
+	free(results);
+#endif
 	free(paths);
 	*remaining -= ctx->data_bytes;
 	return rc;
@@ -937,7 +991,11 @@ static int vfsi_for_each_loose_file_locked(struct vfsi_source_context *ctx,
 		options.attributes = VFSI_ATTR_MODE | VFSI_ATTR_FILEID;
 	prefetch = !walk.names_only && !(flags & LOOSE_FILES_METADATA_ONLY) &&
 		vfsi_prefetch_enabled() &&
-		vfsi_runtime.bindings.read_paths_with_limit;
+		(vfsi_runtime.bindings.read_paths_with_limit
+#ifdef VFSI_READ_PATHS_EACH_VERSION
+		 || vfsi_runtime.bindings.read_paths_each
+#endif
+		);
 	if (prefetch && vfsi_prefetch_budget(&prefetch_remaining)) {
 		warning(_("vfsi: invalid prefetch budget; using ordinary reads"));
 		prefetch = 0;
