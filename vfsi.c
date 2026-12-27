@@ -15,6 +15,14 @@
 #include <vfsi_posix.h>
 #include "contrib/vfsi/object-identity.h"
 
+#ifndef VFSI_DYNAMIC_LISTING_VALIDATION
+/* SDK 0.3.43 and earlier. */
+static int vfsi_validate_listing(const struct vfsi_listing_result *result, size_t received)
+{
+	return result->completion == VFSI_LISTING_COMPLETE && result->delivered == received ? 0 : EIO;
+}
+#endif
+
 static const char *vfsi_impl(void)
 {
 	const char *impl = getenv("VFSI_IMPL");
@@ -947,8 +955,7 @@ static int vfsi_for_each_loose_file_locked(struct vfsi_source_context *ctx,
 		rc = vfsi_runtime.bindings.listdirs_from_cursors_with_ids(ctx->fs,
 			&root, &cursor, 1, &root_options, collect_subdir_cursor_cb, &walk, &listing);
 		vfsi_free_cursors(&vfsi_runtime.bindings, &cursor, 1);
-		root_incomplete = listing.completion != VFSI_LISTING_COMPLETE ||
-			listing.delivered != walk.root_rows;
+		root_incomplete = vfsi_validate_listing(&listing, walk.root_rows);
 	} else
 #endif
 		rc = vfsi_runtime.bindings.listdir(ctx->fs, real_objects, collect_subdir_cb, &walk);
@@ -1013,9 +1020,7 @@ static int vfsi_for_each_loose_file_locked(struct vfsi_source_context *ctx,
 				&options, loose_entry_cb, &walk, results);
 		reset_connection = vfsi_connection_failed(rc);
 		for (i = 0; !rc && i < count; i++)
-			if (results[i].completion != VFSI_LISTING_COMPLETE ||
-			    results[i].delivered != ctx->buckets[i].nr)
-				rc = EIO;
+			rc = vfsi_validate_listing(&results[i], ctx->buckets[i].nr);
 		if (rc) {
 			struct strbuf path = STRBUF_INIT;
 			size_t native_count = reset_connection ? nr_fanouts - start : count;
