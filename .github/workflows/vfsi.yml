@@ -57,7 +57,7 @@ jobs:
           printf 'vfsi SDK smoke\n' >"$fixture/input"
           git -C "$fixture" add input
           git -C "$fixture" commit --quiet -m smoke
-          VFSI_IMPL=dummy \
+          VFSI_IMPL=local \
           VFSI_ROOT="$fixture" \
           VFSI_MOUNT="$fixture" \
             ./git -C "$fixture" count-objects -v >/dev/null
