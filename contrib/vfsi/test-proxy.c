@@ -57,7 +57,7 @@ void vfsi_dir_cursor_free(vfsi_dir_cursor *cursor) {
     RESOLVE(vfsi_dir_cursor_free); fn(cursor);
 }
 #endif
-struct cursor_forwarding { vfsi_vlist_cb cb; void *data; int fanout; unsigned seen; };
+struct cursor_forwarding { vfsi_vvisit_cb cb; void *data; int fanout; unsigned seen; };
 static bool forward_cursor(size_t index, const char *dir, const char *name,
 			   const vfsi_attrs *attrs, const vfsi_object_id *id,
 			   vfsi_dir_cursor *child, void *opaque) {
@@ -78,10 +78,10 @@ static bool forward_cursor(size_t index, const char *dir, const char *name,
 	return state->cb(index,dir,name,NULL,id,child,state->data);
     return state->cb(index,dir,name,&altered,id ? &identity : NULL,child,state->data);
 }
-int vfsi_vlist(vfsi_fs *fs,const char *const *paths,
+int vfsi_vvisit(vfsi_fs *fs,const char *const *paths,
 	vfsi_dir_cursor **cursors,size_t count,const vfsi_listing_options *options, uint32_t flags,
-	vfsi_vlist_cb cb,void *data,vfsi_listing_result *results) {
-    RESOLVE(vfsi_vlist);
+	vfsi_vvisit_cb cb,void *data,vfsi_listing_result *results) {
+    RESOLVE(vfsi_vvisit);
     static unsigned group;
     const char *name = strrchr(paths[0],'/');
     int fanout = name && strlen(name+1)==2;

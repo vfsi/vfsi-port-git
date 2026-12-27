@@ -65,11 +65,6 @@ struct vfsi_object {
 
 #define VFSI_FANOUT_BATCH 24
 
-struct vfsi_object_bucket {
-	size_t *indices;
-	size_t nr, alloc;
-};
-
 struct vfsi_source_context {
 	uint32_t stat_fields;
 	struct vfsi_fs *fs;
@@ -79,7 +74,7 @@ struct vfsi_source_context {
 	size_t objects_nr;
 	size_t objects_cap;
 	struct strmap objects_by_path;
-	struct vfsi_object_bucket buckets[VFSI_FANOUT_BATCH];
+	size_t counts[VFSI_FANOUT_BATCH];
 	pthread_mutex_t mutex;
 	int traversal_active;
 };
@@ -94,9 +89,7 @@ static int vfsi_prefetch_enabled(void)
 static void vfsi_clear_objects(struct vfsi_source_context *ctx)
 {
 	size_t i;
-	for (i = 0; i < ARRAY_SIZE(ctx->buckets); i++)
-		free(ctx->buckets[i].indices);
-	memset(ctx->buckets, 0, sizeof(ctx->buckets));
+	memset(ctx->counts, 0, sizeof(ctx->counts));
 	strmap_clear(&ctx->objects_by_path, 0);
 	for (i = 0; i < ctx->objects_nr; i++) {
 		if (ctx->objects[i].real_path != ctx->objects[i].display_path)
@@ -419,7 +412,6 @@ static void vfsi_object_add(struct vfsi_walk *walk, size_t slot,
 			    const struct vfsi_object_id *id)
 {
 	struct vfsi_source_context *ctx = walk->ctx;
-	struct vfsi_object_bucket *bucket = &ctx->buckets[slot];
 	const char *display_dir = walk->ordered_display_dirs[slot];
 	char *display_path = xstrfmt("%s/%s", display_dir, name);
 	struct vfsi_object *obj;
@@ -441,8 +433,7 @@ static void vfsi_object_add(struct vfsi_walk *walk, size_t slot,
 		if (obj->real_path != display_path)
 			strmap_put(&ctx->objects_by_path, obj->real_path, index_value);
 	}
-	ALLOC_GROW(bucket->indices, bucket->nr + 1, bucket->alloc);
-	bucket->indices[bucket->nr++] = index;
+	ctx->counts[slot]++;
 }
 
 static bool loose_entry_cursor_ids_cb(size_t index, const char *dir, const char *name,
@@ -692,7 +683,7 @@ static int vfsi_for_each_loose_file_locked(struct vfsi_source_context *ctx,
 		/* Only the entry type is needed to select fanout directories. */
 		root_options.attributes = VFSI_ATTR_MODE;
 		root_options.optional_attributes = 0;
-		rc = vfsi_runtime.bindings.vlist(ctx->fs,
+		rc = vfsi_runtime.bindings.vvisit(ctx->fs,
 			&root, &cursor, 1, &root_options, VFSI_LIST_CHILDREN, collect_subdir_cursor_cb, &walk, &listing);
 		vfsi_free_cursors(&vfsi_runtime.bindings, &cursor, 1);
 		root_incomplete = vfsi_validate_listing(&listing, walk.root_rows);
@@ -713,7 +704,7 @@ static int vfsi_for_each_loose_file_locked(struct vfsi_source_context *ctx,
 	 * Never replay a completed prefix if a later group's staging fails. */
 	for (start = 0; start < nr_fanouts; start += VFSI_FANOUT_BATCH) {
 		struct vfsi_listing_result results[VFSI_FANOUT_BATCH] = { { 0 } };
-		size_t count = nr_fanouts - start;
+		size_t count = nr_fanouts - start, offset = 0;
 		if (count > ARRAY_SIZE(results))
 			count = ARRAY_SIZE(results);
 		walk.batch_count = count;
@@ -738,14 +729,14 @@ static int vfsi_for_each_loose_file_locked(struct vfsi_source_context *ctx,
 				cursors[i] = walk.seeds[nr];
 				walk.seeds[nr] = NULL;
 			}
-			rc = vfsi_runtime.bindings.vlist(ctx->fs,
+			rc = vfsi_runtime.bindings.vvisit(ctx->fs,
 				dirs, cursors, count, &options, walk.names_only ? 0 : VFSI_LIST_IDENTITIES,
 				loose_entry_cursor_ids_cb, &walk, results);
 			vfsi_free_cursors(&vfsi_runtime.bindings, cursors, count);
 		}
 		reset_connection = vfsi_connection_failed(rc);
 		for (i = 0; !rc && i < count; i++)
-			rc = vfsi_validate_listing(&results[i], ctx->buckets[i].nr);
+			rc = vfsi_validate_listing(&results[i], ctx->counts[i]);
 		if (rc) {
 			struct strbuf path = STRBUF_INIT;
 			size_t native_count = reset_connection ? nr_fanouts - start : count;
@@ -778,9 +769,9 @@ static int vfsi_for_each_loose_file_locked(struct vfsi_source_context *ctx,
 			const char *dir = display_dirs[i];
 			size_t j;
 			unsigned nr = fanouts[start + i];
-			struct vfsi_object_bucket *bucket = &ctx->buckets[i];
-			for (j = 0; j < bucket->nr; j++) {
-				struct vfsi_object *obj = &ctx->objects[bucket->indices[j]];
+			/* Cursor visits deliver each operand contiguously. */
+			for (j = 0; j < ctx->counts[i]; j++) {
+				struct vfsi_object *obj = &ctx->objects[offset++];
 				*result = process_loose_entry(&walk, nr, obj->name, obj->display_path);
 				if (*result)
 					goto handled;
