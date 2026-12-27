@@ -14,6 +14,12 @@ if ! grep -Eq '^#define VFSI_ABI_VERSION 4$' "$source_dir/include/vfsi.h"; then
     echo 'The VFSI SDK must provide ABI v4' >&2
     exit 1
 fi
+for helper in vfsi_selected_backend vfsi_mount_options_from_env; do
+    grep -q "$helper(" "$source_dir/include/vfsi_mount.h" || {
+        echo "Update the development SDK (missing $helper)" >&2
+        exit 1
+    }
+done
 if test "$#" = 1 && test "$1" = --headers-only; then
     echo "include=$source_dir/include"
     if test -n "${GITHUB_OUTPUT:-}"; then

@@ -15,12 +15,6 @@
 #include <vfsi_posix.h>
 #include "contrib/vfsi/object-identity.h"
 
-static const char *vfsi_impl(void)
-{
-	const char *impl = getenv("VFSI_IMPL");
-	return impl && !strcmp(impl, "dummy") ? "local" : impl;
-}
-
 #if VFSI_ABI_VERSION != 4
 #error "Git VFSI support requires VFSI C ABI v4"
 #endif
@@ -252,16 +246,14 @@ static char *vfsi_connection_key(const char *path)
 static int open_vfsi(struct vfsi_source_context *ctx, const char *objects_path)
 {
 	vfsi_dynamic_api *b = &vfsi_runtime.bindings;
-	const char *impl = vfsi_impl();
+	const char *impl = vfsi_selected_backend(getenv("VFSI_IMPL"));
 	const char *library = getenv("VFSI_LIBRARY");
 	const char *local_root;
 	const char *local_mount;
 	int rc;
 	char *key;
 
-	if (!impl || !strcmp(impl, "off") || !library || !*library)
-		return 0;
-	if (strcmp(impl, "nfs") && strcmp(impl, "local"))
+	if (!impl || !library || !*library)
 		return 0;
 
 	if (!load_vfsi_bindings(library))
@@ -291,11 +283,7 @@ static int open_vfsi(struct vfsi_source_context *ctx, const char *objects_path)
 			return 0;
 		rc = b->local_open_mount(local_root, local_mount, &ctx->fs);
 	} else {
-		struct vfsi_mount_options options = {
-			.host = getenv("VFSI_HOST"),
-			.export_root = getenv("VFSI_EXPORT"),
-			.mountpoint = getenv("VFSI_MOUNT"),
-		};
+		struct vfsi_mount_options options = vfsi_mount_options_from_env(false);
 		rc = vfsi_nfs_open_path(b, objects_path, &options, &ctx->fs,
 					&ctx->explicit_mount);
 		if (rc == EXDEV || (rc && !options.host && !options.export_root && !options.mountpoint))
@@ -789,15 +777,14 @@ int vfsi_for_each_loose_file(struct odb_source *source,
 			     each_loose_subdir_fn subdir_cb,
 			     void *data, unsigned int flags, int *result)
 {
-	const char *impl = vfsi_impl();
+	const char *impl = vfsi_selected_backend(getenv("VFSI_IMPL"));
 	const char *library = getenv("VFSI_LIBRARY");
 	struct vfsi_source_context *ctx;
 	int rc;
 
 	if (!result)
 		BUG("vfsi_for_each_loose_file requires a result pointer");
-	if (!impl || (strcmp(impl, "nfs") && strcmp(impl, "local")) ||
-	    !library || !*library)
+	if (!impl || !library || !*library)
 		return 0;
 	ctx = vfsi_source_context(source, 1);
 	if (!ctx)
