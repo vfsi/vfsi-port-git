@@ -27,6 +27,23 @@ for budget in 0 1 67108864; do
 done
 printf '%s\n' 'Git port parity passed (zero, tiny and normal prefetch budgets).'
 
+# An empty loose object must retain Git's specific corruption diagnostic.
+empty_oid=$(printf 'empty object fixture' | "$binary" -C "$fixture" hash-object --stdin)
+empty_dir="$fixture/.git/objects/$(printf '%s' "$empty_oid" | cut -c1-2)"
+mkdir -p "$empty_dir"
+empty="$empty_dir/$(printf '%s' "$empty_oid" | cut -c3-)"
+: >"$empty"
+for mode in off local; do
+    if LC_ALL=C VFSI_PREFETCH_BYTES=67108864 VFSI_TRACE=1 VFSI_IMPL="$mode" VFSI_LIBRARY="$library" VFSI_ROOT="$fixture" VFSI_MOUNT="$fixture" \
+	VFSI_PREFETCH_OBJECTS=1 "$binary" -C "$fixture" fsck --full 2>"$fixture/trace"; then
+	exit 1
+    fi
+    grep -q 'object file .* is empty' "$fixture/trace"
+done
+grep -q 'vfsi: listdirs completed' "$fixture/trace"
+grep -Eq "indexed prefetch count=[1-9][0-9]*" "$fixture/trace"
+rm "$empty"
+
 # A nonexistent library must leave the native result intact.
 VFSI_TRACE=1 VFSI_IMPL=dummy VFSI_LIBRARY="$fixture/missing-vfsi.so" \
     VFSI_ROOT="$fixture" VFSI_MOUNT="$fixture" \

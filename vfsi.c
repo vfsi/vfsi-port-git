@@ -561,7 +561,9 @@ int vfsi_read_loose_object(struct odb_source *source, const char *path,
 		return 0;
 	pthread_mutex_lock(&ctx->mutex);
 	obj = vfsi_find_object(ctx, path);
-	if (!obj || !obj->data) {
+	/* Native readers diagnose empty files before attempting inflation.
+	 * Also re-open if the file changed size between listing and read. */
+	if (!obj || !obj->data || !obj->data_len || obj->data_len != obj->attrs.size) {
 		pthread_mutex_unlock(&ctx->mutex);
 		return 0;
 	}
