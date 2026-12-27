@@ -46,12 +46,6 @@ static struct {
 #endif
 };
 
-enum {
-	VFSI_NF4DIR = 2,
-	VFSI_NF4REG = 1,
-	VFSI_NF4LNK = 5
-};
-
 struct vfsi_object {
 	char *display_path;
 	const char *name;
@@ -362,7 +356,7 @@ static bool collect_subdir_cb(const char *name, const struct vfsi_attrs *attrs,
 		return true;
 	/* Git's native fanout scan follows directory symlinks and reports
 	 * errors for other non-directory fanouts. Leave those to it. */
-	if (!name || !vfsi_attrs_valid(attrs) || attrs->ftype != VFSI_NF4DIR) {
+	if (!name || !vfsi_attrs_valid(attrs) || attrs->ftype != VFSI_FTYPE_DIRECTORY) {
 		walk->root_rejected = 1;
 		return false;
 	}
