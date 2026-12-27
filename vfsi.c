@@ -19,8 +19,6 @@
 #error "Git VFSI support requires VFSI C ABI v4"
 #endif
 
-#include <dlfcn.h>
-
 enum vfsi_loader_state {
 	VFSI_LOADER_UNINITIALIZED,
 	VFSI_LOADER_AVAILABLE,
@@ -171,41 +169,25 @@ void vfsi_source_release(struct odb_source *source)
 	loose->vfsi = NULL;
 }
 
+static bool supports_loose_objects(const vfsi_dynamic_api *api)
+{
+	return vfsi_has_directory_cursors(api) && api->vprefetch_entries;
+}
+
 static int load_vfsi_bindings(const char *library)
 {
-	vfsi_dynamic_api candidate = { 0 };
 	int result;
 
 	pthread_mutex_lock(&vfsi_runtime.mutex);
-	if (vfsi_runtime.loader_state == VFSI_LOADER_AVAILABLE) {
-		result = 1;
-		goto out;
+	if (vfsi_runtime.loader_state == VFSI_LOADER_UNINITIALIZED) {
+		const char *error;
+		int loaded = vfsi_dynamic_open(&vfsi_runtime.bindings, library,
+					       supports_loose_objects, &error);
+		vfsi_runtime.loader_state = loaded ? VFSI_LOADER_AVAILABLE : VFSI_LOADER_UNAVAILABLE;
+		if (error)
+			warning(_("vfsi: cannot load %s: %s"), library, error);
 	}
-	if (vfsi_runtime.loader_state == VFSI_LOADER_UNAVAILABLE) {
-		result = 0;
-		goto out;
-	}
-
-	candidate.handle = dlopen(library, RTLD_NOW | RTLD_LOCAL);
-	if (!candidate.handle) {
-		warning(_("vfsi: cannot load %s: %s"), library, dlerror());
-		goto unavailable;
-	}
-	if (vfsi_dynamic_load(&candidate, candidate.handle) ||
-	    !vfsi_has_directory_cursors(&candidate) || !candidate.vprefetch_entries)
-		goto unavailable;
-
-	vfsi_runtime.bindings = candidate;
-	vfsi_runtime.loader_state = VFSI_LOADER_AVAILABLE;
-	result = 1;
-	goto out;
-
-unavailable:
-	if (candidate.handle)
-		dlclose(candidate.handle);
-	vfsi_runtime.loader_state = VFSI_LOADER_UNAVAILABLE;
-	result = 0;
-out:
+	result = vfsi_runtime.loader_state == VFSI_LOADER_AVAILABLE;
 	pthread_mutex_unlock(&vfsi_runtime.mutex);
 	return result;
 }

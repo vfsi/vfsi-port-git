@@ -2,7 +2,7 @@ VFSI integration
 ================
 
 Build against the ABI v4 SDK from a vNFS checkout. The headers must include
-`vfsi_selected_backend` and `vfsi_mount_options_from_env`. The helper defaults to
+`vfsi_dynamic_open`, `vfsi_selected_backend` and `vfsi_mount_options_from_env`. The helper defaults to
 `$HOME/vnfs/bindings/c`. Set `VFSI_SDK_SOURCE` to use another checkout.
 
 ------------

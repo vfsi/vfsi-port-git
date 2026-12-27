@@ -14,8 +14,8 @@ if ! grep -Eq '^#define VFSI_ABI_VERSION 4$' "$source_dir/include/vfsi.h"; then
     echo 'The VFSI SDK must provide ABI v4' >&2
     exit 1
 fi
-for helper in vfsi_selected_backend vfsi_mount_options_from_env; do
-    grep -q "$helper(" "$source_dir/include/vfsi_mount.h" || {
+for helper in vfsi_selected_backend vfsi_mount_options_from_env vfsi_dynamic_open; do
+    grep -q "$helper(" "$source_dir/include/vfsi_mount.h" "$source_dir/include/vfsi_dynamic.h" || {
         echo "Update the development SDK (missing $helper)" >&2
         exit 1
     }
