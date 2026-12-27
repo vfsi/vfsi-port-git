@@ -36,26 +36,21 @@ grep -q 'vfsi: cannot load ' "$fixture/trace"
 if grep -q 'vfsi: listdirs completed' "$fixture/trace"; then exit 1; fi
 
 # A loaded-but-incompatible adapter must not silently masquerade as acceleration.
-include=${VFSI_INCLUDE:-"$repo/build-vfsi-c/vfsi-c-0.3.43/sdk/include"}
+include=${VFSI_INCLUDE:-"$repo/build-vfsi-c/sdk/include"}
 ${CC:-cc} -Wall -Wextra -Werror -I"$include" -I"$repo/contrib/vfsi" \
     "$repo/contrib/vfsi/test-identity.c" -o "$fixture/test-identity"
 "$fixture/test-identity"
 ${CC:-cc} -shared -fPIC -I"$include" "$repo/contrib/vfsi/test-proxy.c" -ldl -o "$fixture/proxy.so"
 export VFSI_TEST_REAL_LIBRARY="$library"
-if grep -q '^#define VFSI_READ_PATHS_EACH_VERSION' "$include/vfsi.h"; then
-    ${CC:-cc} -shared -fPIC -I"$include" -DVFSI_TEST_INDEXED_ONLY \
-	"$repo/contrib/vfsi/test-proxy.c" -ldl -o "$fixture/indexed.so"
-    VFSI_TRACE=1 VFSI_IMPL=local VFSI_LIBRARY="$fixture/indexed.so" VFSI_PREFETCH_OBJECTS=1 \
+VFSI_TRACE=1 VFSI_IMPL=local VFSI_LIBRARY="$fixture/proxy.so" VFSI_PREFETCH_OBJECTS=1 \
 	VFSI_ROOT="$fixture" VFSI_MOUNT="$fixture" "$binary" -C "$fixture" fsck --full 2>"$fixture/trace"
-    grep -q 'indexed prefetch count=' "$fixture/trace"
-fi
+grep -q 'indexed prefetch count=' "$fixture/trace"
 for fault in VFSI_TEST_BAD_ABI VFSI_TEST_PARTIAL VFSI_TEST_BAD_COUNT VFSI_TEST_BAD_INDEX; do
     env "$fault=1" VFSI_TRACE=1 VFSI_IMPL=dummy VFSI_LIBRARY="$fixture/proxy.so" VFSI_ROOT="$fixture" VFSI_MOUNT="$fixture" \
 	"$binary" -C "$fixture" count-objects -v >"$fixture/actual" 2>"$fixture/trace"
     diff -u "$fixture/expected" "$fixture/actual"
     if grep -q 'vfsi: listdirs completed' "$fixture/trace"; then exit 1; fi
 done
-# A legacy callback stop still returns success from vfsi_listdir.
 mkdir -p "$fixture/.git/objects/aa" "$fixture/.git/objects/bb"
 VFSI_TEST_BAD_ROOT=1 VFSI_TRACE=1 VFSI_IMPL=dummy VFSI_LIBRARY="$fixture/proxy.so" \
     VFSI_ROOT="$fixture" VFSI_MOUNT="$fixture" \
@@ -96,7 +91,7 @@ VFSI_TEST_CALL_LOG="$fixture/bad-budget" VFSI_TRACE=1 VFSI_IMPL=dummy \
     "$binary" -C "$fixture" fsck --full >"$fixture/actual" 2>"$fixture/trace"
 grep -q 'invalid prefetch budget' "$fixture/trace"
 grep -q 'vfsi: listdirs completed' "$fixture/trace"
-test ! -e "$fixture/bad-budget"
+if grep -q "^read-bytes " "$fixture/bad-budget"; then exit 1; fi
 
 # Initialization errors happen before callbacks and must retain POSIX enumeration.
 VFSI_IMPL=off "$binary" -C "$fixture" cat-file --batch-all-objects --batch-check >"$fixture/native-open-objects"
@@ -148,30 +143,10 @@ EOF
 	diff -u "$fixture/expected" "$fixture/actual"
 	if grep -Eq 'vfsi: (open failed|listdirs completed)' "$fixture/trace"; then exit 1; fi
 fi
-# Metadata acceleration remains useful without a byte-limited payload reader.
-${CC:-cc} -shared -fPIC -DVFSI_TEST_NO_PREFETCH -I"$include" \
-    "$repo/contrib/vfsi/test-proxy.c" -ldl -o "$fixture/metadata-only.so"
-${CC:-cc} -shared -fPIC -DVFSI_TEST_LEGACY_PREFETCH -I"$include" \
-    "$repo/contrib/vfsi/test-proxy.c" -ldl -o "$fixture/legacy-prefetch.so"
-VFSI_IMPL=off "$binary" -C "$fixture" fsck --full --no-dangling >"$fixture/native-fsck"
-for adapter in metadata-only.so legacy-prefetch.so; do
-    VFSI_TEST_CALL_LOG="$fixture/legacy-prefetch-calls" VFSI_TRACE=1 VFSI_IMPL=dummy \
-	VFSI_LIBRARY="$fixture/$adapter" VFSI_ROOT="$fixture" VFSI_MOUNT="$fixture" \
-	VFSI_PREFETCH_OBJECTS=1 VFSI_PREFETCH_BYTES=128 \
-	"$binary" -C "$fixture" fsck --full --no-dangling >"$fixture/actual" 2>"$fixture/trace"
-    diff -u "$fixture/native-fsck" "$fixture/actual"
-    grep -q 'vfsi: listdirs completed' "$fixture/trace"
-    test ! -e "$fixture/legacy-prefetch-calls"
-done
-# Invalid cached timestamps must choose ordinary reads with initialized stat data.
-${CC:-cc} -shared -fPIC -DVFSI_TEST_NO_IDENTITY -I"$include" "$repo/contrib/vfsi/test-proxy.c" -ldl -o "$fixture/no-identity.so"
-VFSI_TRACE=1 VFSI_PREFETCH_OBJECTS=1 VFSI_IMPL=dummy VFSI_LIBRARY="$fixture/no-identity.so" VFSI_ROOT="$fixture" VFSI_MOUNT="$fixture" \
-    "$binary" -C "$fixture" count-objects -v >"$fixture/actual" 2>"$fixture/trace"
-diff -u "$fixture/expected" "$fixture/actual"
-grep -q 'vfsi: listdirs completed' "$fixture/trace"
+# Invalid identities reject the group. Invalid timestamps use ordinary reads.
 VFSI_TEST_BAD_ID=1 VFSI_TRACE=1 VFSI_PREFETCH_OBJECTS=1 VFSI_IMPL=dummy VFSI_LIBRARY="$fixture/proxy.so" VFSI_ROOT="$fixture" VFSI_MOUNT="$fixture" \
     "$binary" -C "$fixture" fsck --full 2>"$fixture/trace"
-grep -q 'vfsi: listdirs completed' "$fixture/trace"
+if grep -q 'vfsi: listdirs completed' "$fixture/trace"; then exit 1; fi
 VFSI_TEST_BAD_TIME=1 VFSI_TRACE=1 VFSI_PREFETCH_OBJECTS=1 VFSI_IMPL=dummy VFSI_LIBRARY="$fixture/proxy.so" VFSI_ROOT="$fixture" VFSI_MOUNT="$fixture" \
     "$binary" -C "$fixture" fsck --full 2>"$fixture/trace"
 grep -q 'vfsi: listdirs completed' "$fixture/trace"
@@ -241,29 +216,9 @@ END { if (opened != 3 || released != 2 || alternate) exit 1 }
 ' "$fixture/sessions"
 printf '%s\n' 'Alternate object enumeration, reads, and session cleanup passed.'
 
-# Cursor-specific fault proxies must never export an operation absent from the
-# real library. Keep legacy parity above active for old headers and libraries.
-cat >"$fixture/cursor-api.c" <<'C'
-#include <vfsi.h>
-#include <dlfcn.h>
-int main(int argc, char **argv) {
-#ifdef VFSI_DIRECTORY_CURSOR_IDS_VERSION
-    void *handle = argc == 2 ? dlopen(argv[1], RTLD_NOW | RTLD_LOCAL) : 0;
-    int available = handle && dlsym(handle, "vfsi_listdirs_from_cursors_with_ids") &&
-	dlsym(handle, "vfsi_dir_cursor_free");
-    if (handle) dlclose(handle);
-    return !available;
-#else
-    (void)argc; (void)argv;
-    return 1;
-#endif
-}
-C
-${CC:-cc} -Wall -Wextra -Werror -I"$include" "$fixture/cursor-api.c" -ldl -o "$fixture/cursor-api"
-if "$fixture/cursor-api" "$library"; then
 rm "$fixture/.git/objects/info/alternates"
 # More than two fanout groups expose prefix replay, per-group budget resets,
-# and old-library/partial-symbol fallback. Empty fanouts still count as groups.
+# and partial-symbol fallback. Empty fanouts still count as groups.
 for n in $(seq 0 255); do
     fanout=$(printf '%02x' "$n")
     mkdir -p "$fixture/.git/objects/$fanout"
@@ -275,10 +230,8 @@ done
 mkdir -p "$fixture/.git/objects/AB"
 printf 'not an object\n' > "$fixture/.git/objects/AB/garbage"
 VFSI_IMPL=off "$binary" -C "$fixture" count-objects -v >"$fixture/expected"
-${CC:-cc} -shared -fPIC -DVFSI_TEST_CURSOR_API -I"$include" \
-    "$repo/contrib/vfsi/test-proxy.c" -ldl -o "$fixture/cursors.so"
 # A complete root with an inconsistent delivery count cannot seed fanouts.
-VFSI_TEST_BAD_ROOT_COUNT=1 VFSI_TRACE=1 VFSI_IMPL=dummy VFSI_LIBRARY="$fixture/cursors.so" \
+VFSI_TEST_BAD_ROOT_COUNT=1 VFSI_TRACE=1 VFSI_IMPL=dummy VFSI_LIBRARY="$fixture/proxy.so" \
     VFSI_ROOT="$fixture" VFSI_MOUNT="$fixture" \
     "$binary" -C "$fixture" count-objects -v >"$fixture/actual" 2>"$fixture/trace"
 diff -u "$fixture/expected" "$fixture/actual"
@@ -287,7 +240,7 @@ if grep -q 'vfsi: listdirs completed' "$fixture/trace"; then exit 1; fi
 for failure in 0 1 2 11; do
     : >"$fixture/calls"
     VFSI_TEST_GROUP_FAIL=$failure VFSI_TEST_CALL_LOG="$fixture/calls" \
-	VFSI_TRACE=1 VFSI_IMPL=dummy VFSI_LIBRARY="$fixture/cursors.so" \
+	VFSI_TRACE=1 VFSI_IMPL=dummy VFSI_LIBRARY="$fixture/proxy.so" \
 	VFSI_ROOT="$fixture" VFSI_MOUNT="$fixture" VFSI_PREFETCH_OBJECTS=1 VFSI_PREFETCH_BYTES=512 \
 	"$binary" -C "$fixture" count-objects -v >"$fixture/actual" 2>"$fixture/trace"
     diff -u "$fixture/expected" "$fixture/actual"
@@ -303,7 +256,7 @@ done
 for fault in VFSI_TEST_GROUP_TIMEOUT VFSI_TEST_GROUP_IO; do
     : >"$fixture/calls"
     env "$fault=2" VFSI_TEST_CALL_LOG="$fixture/calls" \
-	VFSI_TRACE=1 VFSI_IMPL=dummy VFSI_LIBRARY="$fixture/cursors.so" \
+	VFSI_TRACE=1 VFSI_IMPL=dummy VFSI_LIBRARY="$fixture/proxy.so" \
 	VFSI_ROOT="$fixture" VFSI_MOUNT="$fixture" \
 	"$binary" -C "$fixture" count-objects -v >"$fixture/actual" 2>"$fixture/trace"
     diff -u "$fixture/expected" "$fixture/actual"
@@ -314,7 +267,7 @@ done
 # An SDK success that leaves an incomplete group is a local validation failure.
 : >"$fixture/calls"
 VFSI_TEST_GROUP_INCOMPLETE=2 VFSI_TEST_CALL_LOG="$fixture/calls" \
-    VFSI_TRACE=1 VFSI_IMPL=dummy VFSI_LIBRARY="$fixture/cursors.so" \
+    VFSI_TRACE=1 VFSI_IMPL=dummy VFSI_LIBRARY="$fixture/proxy.so" \
     VFSI_ROOT="$fixture" VFSI_MOUNT="$fixture" \
     "$binary" -C "$fixture" count-objects -v >"$fixture/actual" 2>"$fixture/trace"
 diff -u "$fixture/expected" "$fixture/actual"
@@ -330,31 +283,28 @@ cruft="$fixture/.git/objects/00/$(printf "%0${width}d" 0)"
 # Content consumers still share one prefetch budget across fanout groups.
 : >"$fixture/calls"
 VFSI_TEST_CALL_LOG="$fixture/calls" VFSI_TRACE=1 VFSI_IMPL=dummy \
-    VFSI_LIBRARY="$fixture/cursors.so" VFSI_ROOT="$fixture" VFSI_MOUNT="$fixture" \
+    VFSI_LIBRARY="$fixture/proxy.so" VFSI_ROOT="$fixture" VFSI_MOUNT="$fixture" \
     VFSI_PREFETCH_OBJECTS=1 VFSI_PREFETCH_BYTES=512 \
     "$binary" -C "$fixture" fsck --full --no-dangling >"$fixture/actual" 2>"$fixture/trace"
 grep -q 'vfsi: fanout cursors=retained' "$fixture/trace"
 awk '$1=="read-bytes" {bytes+=$2} END {if(bytes==0 || bytes>512) exit 1}' "$fixture/calls"
 if grep -q '^read-bytes 0$' "$fixture/calls"; then exit 1; fi
 rm "$cruft"
-# A cursor-listing export without its ownership/free companion must use paths.
-${CC:-cc} -shared -fPIC -DVFSI_TEST_CURSOR_API -DVFSI_TEST_NO_CURSOR_FREE -I"$include" \
-    "$repo/contrib/vfsi/test-proxy.c" -ldl -o "$fixture/partial-cursors.so"
-for adapter in proxy.so partial-cursors.so; do
+# Reject incomplete libraries before opening the object store.
+${CC:-cc} -shared -fPIC -DVFSI_TEST_NO_PREFETCH -I"$include" \
+    "$repo/contrib/vfsi/test-proxy.c" -ldl -o "$fixture/no-reader.so"
+${CC:-cc} -shared -fPIC -DVFSI_TEST_NO_CURSOR_FREE -I"$include" \
+    "$repo/contrib/vfsi/test-proxy.c" -ldl -o "$fixture/partial-proxy.so"
+for adapter in no-reader.so partial-proxy.so; do
+    VFSI_TEST_SESSION_LOG="$fixture/rejected-sessions" \
     VFSI_TRACE=1 VFSI_IMPL=dummy VFSI_LIBRARY="$fixture/$adapter" \
 	VFSI_ROOT="$fixture" VFSI_MOUNT="$fixture" \
 	"$binary" -C "$fixture" count-objects -v >"$fixture/actual" 2>"$fixture/trace"
     diff -u "$fixture/expected" "$fixture/actual"
-    grep -q 'vfsi: listdirs completed' "$fixture/trace"
-    if grep -q 'vfsi: fanout cursors=retained' "$fixture/trace"; then exit 1; fi
+    if grep -q 'vfsi: listdirs completed' "$fixture/trace"; then exit 1; fi
+    test ! -e "$fixture/rejected-sessions"
 done
 printf '%s\n' 'Retained fanout, bounded groups, late fallback and shared prefetch budget passed.'
-elif test "${VFSI_REQUIRE_CURSOR_API:-0}" = 1; then
-    printf '%s\n' 'The published VFSI SDK must expose the retained cursor listing and free functions.' >&2
-    exit 1
-else
-    printf '%s\n' 'Cursor-specific cases unavailable; legacy library parity and fallback passed.'
-fi
 
 # Prune-packed and the maintenance scans only enumerate names and object IDs.
 # Keep a reachable duplicate loose so the dry run actually traverses it.
@@ -369,7 +319,7 @@ grep -q 'vfsi: listdirs completed' "$fixture/trace"
 sort "$fixture/native-prune" >"$fixture/native-prune-sorted"
 sort "$fixture/vector-prune" >"$fixture/vector-prune-sorted"
 diff -u "$fixture/native-prune-sorted" "$fixture/vector-prune-sorted"
-test ! -e "$fixture/metadata-reads"
+if grep -q "^read-bytes " "$fixture/metadata-reads"; then exit 1; fi
 
 VFSI_TEST_NAMES_ONLY=1 VFSI_TEST_CALL_LOG="$fixture/metadata-reads" VFSI_TRACE=1 VFSI_IMPL=dummy \
     VFSI_LIBRARY="$fixture/proxy.so" VFSI_ROOT="$fixture" VFSI_MOUNT="$fixture" \
@@ -377,4 +327,4 @@ VFSI_TEST_NAMES_ONLY=1 VFSI_TEST_CALL_LOG="$fixture/metadata-reads" VFSI_TRACE=1
     "$binary" -C "$fixture" -c maintenance.loose-objects.auto=1 \
     maintenance run --auto --task=loose-objects 2>"$fixture/trace"
 grep -q 'vfsi: listdirs completed' "$fixture/trace"
-test ! -e "$fixture/metadata-reads"
+if grep -q "^read-bytes " "$fixture/metadata-reads"; then exit 1; fi

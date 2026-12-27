@@ -15,38 +15,14 @@
 #include <vfsi_posix.h>
 #include "contrib/vfsi/object-identity.h"
 
-#ifndef VFSI_DYNAMIC_LISTING_VALIDATION
-/* SDK 0.3.43 and earlier. */
-static int vfsi_validate_listing(const struct vfsi_listing_result *result, size_t received)
-{
-	return result->completion == VFSI_LISTING_COMPLETE && result->delivered == received ? 0 : EIO;
-}
-#endif
-
 static const char *vfsi_impl(void)
 {
 	const char *impl = getenv("VFSI_IMPL");
 	return impl && !strcmp(impl, "dummy") ? "local" : impl;
 }
 
-#if defined(VFSI_DIRECTORY_CURSOR_IDS_VERSION) && !defined(VFSI_DYNAMIC_DIRECTORY_HELPERS)
-/* Compatibility with earlier ABI-v3 headers. */
-static int vfsi_has_directory_cursors_with_ids(const vfsi_dynamic_api *api)
-{
-	return api->listdirs_from_cursors_with_ids && api->dir_cursor_free;
-}
-
-static void vfsi_free_cursors(const vfsi_dynamic_api *api,
-			      struct vfsi_dir_cursor **seeds, size_t count)
-{
-	if (api->dir_cursor_free)
-		for (size_t i = 0; i < count; i++)
-			api->dir_cursor_free(seeds[i]);
-}
-#endif
-
-#if VFSI_ABI_VERSION != 3
-#error "Git VFSI support requires VFSI C ABI v3"
+#if VFSI_ABI_VERSION != 4
+#error "Git VFSI support requires VFSI C ABI v4"
 #endif
 
 #include <dlfcn.h>
@@ -237,7 +213,7 @@ static int load_vfsi_bindings(const char *library)
 		goto unavailable;
 	}
 	if (vfsi_dynamic_load(&candidate, candidate.handle) ||
-	    !candidate.listdir || !candidate.listdirs)
+	    !vfsi_has_directory_cursors_with_ids(&candidate) || !candidate.read_paths_each)
 		goto unavailable;
 
 	vfsi_runtime.bindings = candidate;
@@ -515,9 +491,7 @@ struct vfsi_walk {
 	size_t root_rows;
 	int root_rejected;
 	int names_only;
-#ifdef VFSI_DIRECTORY_CURSOR_IDS_VERSION
 	struct vfsi_dir_cursor *seeds[256];
-#endif
 };
 
 static int vfsi_attrs_valid(const struct vfsi_attrs *attrs)
@@ -562,7 +536,6 @@ static bool collect_subdir_cb(const char *name, const struct vfsi_attrs *attrs,
 	return true;
 }
 
-#ifdef VFSI_DIRECTORY_CURSOR_IDS_VERSION
 static bool collect_subdir_cursor_cb(size_t index, const char *dir, const char *name,
 				     const struct vfsi_attrs *attrs,
 				     const struct vfsi_object_id *id,
@@ -577,11 +550,6 @@ static bool collect_subdir_cursor_cb(size_t index, const char *dir, const char *
 	return ok;
 }
 
-static bool loose_entry_cursor_ids_cb(size_t index, const char *dir, const char *name,
-				     const struct vfsi_attrs *attrs,
-				     const struct vfsi_object_id *id,
-				     struct vfsi_dir_cursor *child, void *userdata);
-#endif
 
 static int process_loose_entry(struct vfsi_walk *walk, unsigned nr,
 			       const char *name, const char *path)
@@ -601,7 +569,8 @@ static int process_loose_entry(struct vfsi_walk *walk, unsigned nr,
 
 static void vfsi_object_add(struct vfsi_walk *walk, size_t slot,
 			    const char *real_dir, const char *name,
-			    const struct vfsi_attrs *attrs)
+			    const struct vfsi_attrs *attrs,
+			    const struct vfsi_object_id *id)
 {
 	struct vfsi_source_context *ctx = walk->ctx;
 	struct vfsi_object_bucket *bucket = &ctx->buckets[slot];
@@ -620,6 +589,7 @@ static void vfsi_object_add(struct vfsi_walk *walk, size_t slot,
 		obj->real_path = !strcmp(display_dir, real_dir) ? display_path :
 			xstrfmt("%s/%s", real_dir, name);
 		obj->attrs = *attrs;
+		obj->identity = *id;
 		index_value = (void *)(uintptr_t)(index + 1);
 		strmap_put(&ctx->objects_by_path, obj->display_path, index_value);
 		if (obj->real_path != display_path)
@@ -629,49 +599,24 @@ static void vfsi_object_add(struct vfsi_walk *walk, size_t slot,
 	bucket->indices[bucket->nr++] = index;
 }
 
-static bool loose_entry_cb(size_t index, const char *dir, const char *name,
-			   const struct vfsi_attrs *attrs,
-			   void *userdata)
-{
-	struct vfsi_walk *walk = userdata;
-	if (index >= walk->batch_count || !dir || !name || !vfsi_attrs_valid(attrs))
-		return false;
-	if (!strcmp(name, ".") || !strcmp(name, ".."))
-		return true;
-	vfsi_object_add(walk, index, dir, name, attrs);
-	return true;
-}
-
-#ifdef VFSI_LISTDIR_IDS_VERSION
-static bool loose_entry_ids_cb(size_t index, const char *dir, const char *name,
-			      const struct vfsi_attrs *attrs,
-			      const struct vfsi_object_id *id, void *userdata)
-{
-	struct vfsi_walk *walk = userdata;
-	size_t before = walk->ctx->objects_nr;
-	if (!attrs || !vfsi_attrs_valid(attrs) || !id || id->version != VFSI_OBJECT_ID_VERSION ||
-		id->struct_size < sizeof(*id) || !id->namespace_id ||
-		id->fileid != attrs->fileid)
-		return false;
-	if (!loose_entry_cb(index, dir, name, attrs, userdata))
-		return false;
-	if (walk->ctx->objects_nr > before)
-		walk->ctx->objects[before].identity = *id;
-	return true;
-}
-#endif
-
-#ifdef VFSI_DIRECTORY_CURSOR_IDS_VERSION
 static bool loose_entry_cursor_ids_cb(size_t index, const char *dir, const char *name,
 				     const struct vfsi_attrs *attrs,
 				     const struct vfsi_object_id *id,
 				     struct vfsi_dir_cursor *child, void *userdata)
 {
+	struct vfsi_walk *walk = userdata;
+
 	/* Loose-object scans never descend into object entries. */
 	vfsi_runtime.bindings.dir_cursor_free(child);
-	return loose_entry_ids_cb(index, dir, name, attrs, id, userdata);
+	if (index >= walk->batch_count || !dir || !name || !vfsi_attrs_valid(attrs) ||
+	    !id || id->version != VFSI_OBJECT_ID_VERSION ||
+	    id->struct_size < sizeof(*id) || !id->namespace_id || id->fileid != attrs->fileid)
+		return false;
+	if (!strcmp(name, ".") || !strcmp(name, ".."))
+		return true;
+	vfsi_object_add(walk, index, dir, name, attrs, id);
+	return true;
 }
-#endif
 
 static struct vfsi_object *vfsi_find_object(struct vfsi_source_context *ctx,
 					    const char *path)
@@ -687,30 +632,6 @@ static struct vfsi_object *vfsi_find_object(struct vfsi_source_context *ctx,
 	return &ctx->objects[index];
 }
 
-static bool vfsi_store_object(struct vfsi_source_context *ctx,
-			      struct vfsi_object *obj,
-			      const unsigned char *data, size_t len)
-{
-	if (!obj)
-		return true;
-	if (len > ctx->data_limit - ctx->data_bytes)
-		return false;
-	free(obj->data);
-	obj->data = xmalloc(len ? len : 1);
-	memcpy(obj->data, data, len);
-	obj->data_len = len;
-	ctx->data_bytes += len;
-	return true;
-}
-
-static bool vfsi_store_read_paths_cb(const char *path, const unsigned char *data,
-				    size_t len, void *userdata)
-{
-	struct vfsi_source_context *ctx = userdata;
-	return vfsi_store_object(ctx, vfsi_find_object(ctx, path), data, len);
-}
-
-#ifdef VFSI_READ_PATHS_EACH_VERSION
 struct vfsi_read_batch {
 	struct vfsi_source_context *ctx;
 	struct vfsi_object **objects;
@@ -721,10 +642,19 @@ static void vfsi_store_indexed(size_t i, const unsigned char *data,
 			       size_t len, void *userdata)
 {
 	struct vfsi_read_batch *batch = userdata;
-	if (i < batch->count)
-		vfsi_store_object(batch->ctx, batch->objects[i], data, len);
+	struct vfsi_source_context *ctx = batch->ctx;
+	struct vfsi_object *obj;
+
+	if (i >= batch->count || len > ctx->data_limit - ctx->data_bytes)
+		return;
+	obj = batch->objects[i];
+	if (obj->data)
+		return;
+	obj->data = xmalloc(len ? len : 1);
+	memcpy(obj->data, data, len);
+	obj->data_len = len;
+	ctx->data_bytes += len;
 }
-#endif
 
 static int vfsi_prefetch_budget(size_t *limit)
 {
@@ -752,21 +682,19 @@ static int vfsi_prefetch_object_data(struct vfsi_walk *walk, size_t *remaining)
 	size_t i = 0, planned = 0;
 	const size_t capacity = ctx->objects_nr < 4096 ? ctx->objects_nr : 4096;
 	int rc = 0;
-#ifdef VFSI_READ_PATHS_EACH_VERSION
 	struct vfsi_read_batch batch = { .ctx = ctx };
-	struct vfsi_result *results = NULL;
-	if (capacity && vfsi_runtime.bindings.read_paths_each) {
-		ALLOC_ARRAY(batch.objects, capacity);
-		ALLOC_ARRAY(results, capacity);
-	}
-#endif
+	struct vfsi_result *results;
+
 	ctx->data_limit = *remaining;
 
 	if (!ctx->objects_nr)
 		return 0;
 	/* Keep only one path batch, even for very large loose-object stores. */
+	ALLOC_ARRAY(batch.objects, capacity);
+	ALLOC_ARRAY(results, capacity);
 	ALLOC_ARRAY(paths, capacity);
 	while (i < ctx->objects_nr) {
+		struct vfsi_result status;
 		size_t count = 0;
 
 		while (i < ctx->objects_nr && count < capacity) {
@@ -780,78 +708,28 @@ static int vfsi_prefetch_object_data(struct vfsi_walk *walk, size_t *remaining)
 			if (j != len)
 				continue;
 			planned += obj->attrs.size;
-#ifdef VFSI_READ_PATHS_EACH_VERSION
-			if (results)
-				batch.objects[count] = obj;
-#endif
+			batch.objects[count] = obj;
 			paths[count++] = obj->real_path;
 		}
 		if (!count)
 			break;
-#ifdef VFSI_READ_PATHS_EACH_VERSION
-		if (results) {
-			struct vfsi_result status;
-			batch.count = count;
-			status = vfsi_runtime.bindings.read_paths_each(ctx->fs, paths, count,
-				ctx->data_limit - ctx->data_bytes, SIZE_MAX,
-				vfsi_store_indexed, &batch, results);
-			/* Only successes populate the cache. Other objects use ordinary reads. */
-			if (status.category != VFSI_ERROR_NONE) {
-				rc = EIO;
-				break;
-			}
-			if (getenv("VFSI_TRACE"))
-				fprintf(stderr, "vfsi: indexed prefetch count=%zu\n", count);
-			continue;
-		}
-#endif
-		rc = vfsi_runtime.bindings.read_paths_with_limit(ctx->fs,
-			paths, count,
-			ctx->data_limit - ctx->data_bytes, vfsi_store_read_paths_cb, ctx);
-		if (rc)
+		batch.count = count;
+		status = vfsi_runtime.bindings.read_paths_each(ctx->fs, paths, count,
+			ctx->data_limit - ctx->data_bytes, SIZE_MAX,
+			vfsi_store_indexed, &batch, results);
+		/* Only successes populate the cache. Other objects use ordinary reads. */
+		if (status.category != VFSI_ERROR_NONE) {
+			rc = EIO;
 			break;
+		}
+		if (getenv("VFSI_TRACE"))
+			fprintf(stderr, "vfsi: indexed prefetch count=%zu\n", count);
 	}
-#ifdef VFSI_READ_PATHS_EACH_VERSION
 	free(batch.objects);
 	free(results);
-#endif
 	free(paths);
 	*remaining -= ctx->data_bytes;
 	return rc;
-}
-
-static void vfsi_refresh_object_ids(struct vfsi_source_context *ctx)
-{
-	size_t start;
-	if (!vfsi_runtime.bindings.get_object_idv)
-		return;
-	for (start = 0; start < ctx->objects_nr; start += 4096) {
-		size_t i, count = ctx->objects_nr - start;
-		struct vfsi_object_id_op *ops;
-		struct vfsi_result *results;
-		struct vfsi_result batch;
-		if (count > 4096)
-			count = 4096;
-		CALLOC_ARRAY(ops, count);
-		CALLOC_ARRAY(results, count);
-		for (i = 0; i < count; i++) {
-			struct vfsi_object *obj = &ctx->objects[start + i];
-			obj->identity.struct_size = sizeof(obj->identity);
-			obj->identity.version = VFSI_OBJECT_ID_VERSION;
-			ops[i].path = obj->real_path;
-			ops[i].fd = -1;
-			ops[i].flags = VFSI_OBJECT_ID_NOFOLLOW;
-			ops[i].out = &obj->identity;
-			ops[i].attrs = &obj->attrs;
-		}
-		batch = vfsi_runtime.bindings.get_object_idv(ctx->fs, ops, count, results);
-		for (i = 0; i < count; i++)
-			if (batch.category != VFSI_ERROR_NONE ||
-			    results[i].category != VFSI_ERROR_NONE)
-				memset(&ctx->objects[start + i].identity, 0, sizeof(ctx->objects[start + i].identity));
-		free(results);
-		free(ops);
-	}
 }
 
 static int vfsi_attrs_to_stat(const struct vfsi_attrs *attrs,
@@ -967,7 +845,7 @@ static int vfsi_for_each_loose_file_locked(struct vfsi_source_context *ctx,
 	const char **dirs, **display_dirs;
 	unsigned char fanouts[256];
 	size_t nr_fanouts = 0;
-	int rc, use_cursors = 0, root_incomplete = 0, reset_connection = 0;
+	int rc, root_incomplete = 0, reset_connection = 0;
 	int prefetch;
 	struct vfsi_listing_options options = {
 		.max_entries = 200000,
@@ -990,19 +868,12 @@ static int vfsi_for_each_loose_file_locked(struct vfsi_source_context *ctx,
 	if (walk.names_only)
 		options.attributes = VFSI_ATTR_MODE | VFSI_ATTR_FILEID;
 	prefetch = !walk.names_only && !(flags & LOOSE_FILES_METADATA_ONLY) &&
-		vfsi_prefetch_enabled() &&
-		(vfsi_runtime.bindings.read_paths_with_limit
-#ifdef VFSI_READ_PATHS_EACH_VERSION
-		 || vfsi_runtime.bindings.read_paths_each
-#endif
-		);
+		vfsi_prefetch_enabled();
 	if (prefetch && vfsi_prefetch_budget(&prefetch_remaining)) {
 		warning(_("vfsi: invalid prefetch budget; using ordinary reads"));
 		prefetch = 0;
 	}
-#ifdef VFSI_DIRECTORY_CURSOR_IDS_VERSION
-	use_cursors = vfsi_has_directory_cursors_with_ids(&vfsi_runtime.bindings);
-	if (use_cursors) {
+	{
 		struct vfsi_dir_cursor *cursor = NULL;
 		struct vfsi_listing_result listing = { 0 };
 		struct vfsi_listing_options root_options = options;
@@ -1014,9 +885,7 @@ static int vfsi_for_each_loose_file_locked(struct vfsi_source_context *ctx,
 			&root, &cursor, 1, &root_options, collect_subdir_cursor_cb, &walk, &listing);
 		vfsi_free_cursors(&vfsi_runtime.bindings, &cursor, 1);
 		root_incomplete = vfsi_validate_listing(&listing, walk.root_rows);
-	} else
-#endif
-		rc = vfsi_runtime.bindings.listdir(ctx->fs, real_objects, collect_subdir_cb, &walk);
+	}
 	reset_connection = vfsi_connection_failed(rc);
 	if (rc || root_incomplete || walk.root_rejected) {
 		/* Read-only staging has not invoked any Git callbacks. */
@@ -1034,7 +903,6 @@ static int vfsi_for_each_loose_file_locked(struct vfsi_source_context *ctx,
 	for (start = 0; start < nr_fanouts; start += VFSI_FANOUT_BATCH) {
 		struct vfsi_listing_result results[VFSI_FANOUT_BATCH] = { { 0 } };
 		size_t count = nr_fanouts - start;
-		int listed_ids = 0;
 		if (count > ARRAY_SIZE(results))
 			count = ARRAY_SIZE(results);
 		walk.batch_count = count;
@@ -1052,30 +920,18 @@ static int vfsi_for_each_loose_file_locked(struct vfsi_source_context *ctx,
 		display_dirs = walk.display_root ? display.v : dirs;
 		walk.ordered_display_dirs = display_dirs;
 		vfsi_clear_objects(ctx);
-#ifdef VFSI_DIRECTORY_CURSOR_IDS_VERSION
-		if (use_cursors) {
+		{
 			struct vfsi_dir_cursor *cursors[VFSI_FANOUT_BATCH] = { NULL };
 			for (i = 0; i < count; i++) {
 				unsigned nr = fanouts[start + i];
 				cursors[i] = walk.seeds[nr];
 				walk.seeds[nr] = NULL;
 			}
-			listed_ids = 1;
 			rc = vfsi_runtime.bindings.listdirs_from_cursors_with_ids(ctx->fs,
 				dirs, cursors, count, &options,
 				loose_entry_cursor_ids_cb, &walk, results);
 			vfsi_free_cursors(&vfsi_runtime.bindings, cursors, count);
-		} else
-#endif
-#ifdef VFSI_LISTDIR_IDS_VERSION
-		if (vfsi_runtime.bindings.listdirs_with_ids) {
-			listed_ids = 1;
-			rc = vfsi_runtime.bindings.listdirs_with_ids(ctx->fs, dirs, count,
-				&options, loose_entry_ids_cb, &walk, results);
-		} else
-#endif
-			rc = vfsi_runtime.bindings.listdirs(ctx->fs, dirs, count,
-				&options, loose_entry_cb, &walk, results);
+		}
 		reset_connection = vfsi_connection_failed(rc);
 		for (i = 0; !rc && i < count; i++)
 			rc = vfsi_validate_listing(&results[i], ctx->buckets[i].nr);
@@ -1102,13 +958,9 @@ static int vfsi_for_each_loose_file_locked(struct vfsi_source_context *ctx,
 		}
 		if (getenv("VFSI_TRACE")) {
 			fprintf(stderr, "vfsi: listdirs completed entries=%zu phase=collect application_callbacks=0\n", ctx->objects_nr);
-			if (listed_ids)
-				fprintf(stderr, "vfsi: listing identities=inline\n");
-			if (use_cursors)
-				fprintf(stderr, "vfsi: fanout cursors=retained count=%zu\n", count);
+			fprintf(stderr, "vfsi: listing identities=inline\n");
+			fprintf(stderr, "vfsi: fanout cursors=retained count=%zu\n", count);
 		}
-		if (!walk.names_only && !listed_ids)
-			vfsi_refresh_object_ids(ctx);
 		if (prefetch && prefetch_remaining && vfsi_prefetch_object_data(&walk, &prefetch_remaining))
 			warning(_("vfsi: object prefetch unavailable; using ordinary reads"));
 		for (i = 0; i < count; i++) {
@@ -1132,9 +984,7 @@ static int vfsi_for_each_loose_file_locked(struct vfsi_source_context *ctx,
 handled:
 	rc = 1;
 out:
-#ifdef VFSI_DIRECTORY_CURSOR_IDS_VERSION
 	vfsi_free_cursors(&vfsi_runtime.bindings, walk.seeds, ARRAY_SIZE(walk.seeds));
-#endif
 	if (reset_connection)
 		vfsi_close_connection(ctx);
 	strvec_clear(&paths);

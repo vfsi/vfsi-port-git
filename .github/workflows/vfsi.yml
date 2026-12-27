@@ -1,4 +1,4 @@
-name: Test VFSI public package integration
+name: Test VFSI integration
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
@@ -18,17 +18,25 @@ jobs:
   test:
     # The public native dependency builds pinned ntirpc source.
     runs-on: ubuntu-26.04
-    name: Published VFSI SDK / C ABI v3
+    name: Development VFSI SDK / C ABI v4
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: vmingchen/vnfs
+          ref: 8482159002d85f17c9567a5eb457442beaa33114
+          path: .vnfs-sdk
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - name: Install native build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y clang cmake libclang-dev \
             libkrb5-dev liburcu-dev make pkg-config
-      - name: Build VFSI from public crates
+      - name: Build the pinned VFSI SDK
         id: sdk
+        env:
+          VFSI_SDK_SOURCE: ${{ github.workspace }}/.vnfs-sdk/bindings/c
         run: contrib/vfsi/build-vfsi-c
       - name: Build Git with VFSI
         env:
@@ -37,7 +45,7 @@ jobs:
           make -j2 USE_VFSI=YesPlease \
             VFSI_CFLAGS="-I$VFSI_INCLUDE" \
             NO_CURL=YesPlease NO_GETTEXT=YesPlease NO_TCLTK=YesPlease git
-      - name: Smoke test the public VFSI library
+      - name: Smoke test the VFSI library
         env:
           VFSI_LIBRARY: ${{ steps.sdk.outputs.library }}
         run: |
@@ -46,7 +54,7 @@ jobs:
           git -C "$fixture" init --quiet
           git -C "$fixture" config user.email vfsi-ci@example.invalid
           git -C "$fixture" config user.name "VFSI CI"
-          printf 'vfsi public package smoke\n' >"$fixture/input"
+          printf 'vfsi SDK smoke\n' >"$fixture/input"
           git -C "$fixture" add input
           git -C "$fixture" commit --quiet -m smoke
           VFSI_IMPL=dummy \
@@ -57,5 +65,4 @@ jobs:
         env:
           VFSI_LIBRARY: ${{ steps.sdk.outputs.library }}
           VFSI_INCLUDE: ${{ steps.sdk.outputs.include }}
-          VFSI_REQUIRE_CURSOR_API: "1"
         run: sh contrib/vfsi/test-port.sh
