@@ -13,6 +13,7 @@
 #include <vfsi.h>
 #include <vfsi_mount.h>
 #include <vfsi_posix.h>
+#include <vfsi_prefetch.h>
 #include "contrib/vfsi/object-identity.h"
 
 static const char *vfsi_impl(void)
@@ -79,8 +80,6 @@ struct vfsi_source_context {
 	size_t objects_cap;
 	struct strmap objects_by_path;
 	struct vfsi_object_bucket buckets[VFSI_FANOUT_BATCH];
-	size_t data_bytes;
-	size_t data_limit;
 	pthread_mutex_t mutex;
 	int traversal_active;
 };
@@ -106,7 +105,6 @@ static void vfsi_clear_objects(struct vfsi_source_context *ctx)
 		free(ctx->objects[i].data);
 	}
 	ctx->objects_nr = 0;
-	ctx->data_bytes = 0;
 }
 
 static struct odb_source_loose *vfsi_loose_source(struct odb_source *source)
@@ -480,28 +478,30 @@ static struct vfsi_object *vfsi_find_object(struct vfsi_source_context *ctx,
 	return &ctx->objects[index];
 }
 
-struct vfsi_read_batch {
-	struct vfsi_source_context *ctx;
-	struct vfsi_object **objects;
-	size_t count;
-};
+static const char *vfsi_prefetch_entry(size_t index, const struct vfsi_attrs **attrs,
+				      void *userdata)
+{
+	struct vfsi_walk *walk = userdata;
+	struct vfsi_object *obj = &walk->ctx->objects[index];
+	size_t len = strlen(obj->name);
+	if (len != walk->algop->hexsz - 2)
+		return NULL;
+	for (size_t i = 0; i < len; i++)
+		if (hexval_table[(unsigned char)obj->name[i]] < 0)
+			return NULL;
+	*attrs = &obj->attrs;
+	return obj->real_path;
+}
 
-static void vfsi_store_indexed(size_t i, const unsigned char *data,
+static void vfsi_store_indexed(size_t index, const unsigned char *data,
 			       size_t len, void *userdata)
 {
-	struct vfsi_read_batch *batch = userdata;
-	struct vfsi_source_context *ctx = batch->ctx;
-	struct vfsi_object *obj;
-
-	if (i >= batch->count || len > ctx->data_limit - ctx->data_bytes)
-		return;
-	obj = batch->objects[i];
-	if (obj->data)
-		return;
+	struct vfsi_walk *walk = userdata;
+	struct vfsi_object *obj = &walk->ctx->objects[index];
 	obj->data = xmalloc(len ? len : 1);
-	memcpy(obj->data, data, len);
+	if (len)
+		memcpy(obj->data, data, len);
 	obj->data_len = len;
-	ctx->data_bytes += len;
 }
 
 static int vfsi_prefetch_budget(size_t *limit)
@@ -525,59 +525,12 @@ static int vfsi_prefetch_budget(size_t *limit)
 
 static int vfsi_prefetch_object_data(struct vfsi_walk *walk, size_t *remaining)
 {
-	struct vfsi_source_context *ctx = walk->ctx;
-	const char **paths;
-	size_t i = 0, planned = 0;
-	const size_t capacity = ctx->objects_nr < 4096 ? ctx->objects_nr : 4096;
-	int rc = 0;
-	struct vfsi_read_batch batch = { .ctx = ctx };
-	struct vfsi_result *results;
-
-	ctx->data_limit = *remaining;
-
-	if (!ctx->objects_nr)
-		return 0;
-	/* Keep only one path batch, even for very large loose-object stores. */
-	ALLOC_ARRAY(batch.objects, capacity);
-	ALLOC_ARRAY(results, capacity);
-	ALLOC_ARRAY(paths, capacity);
-	while (i < ctx->objects_nr) {
-		struct vfsi_result status;
-		size_t count = 0;
-
-		while (i < ctx->objects_nr && count < capacity) {
-			struct vfsi_object *obj = &ctx->objects[i++];
-			const char *name = obj->name;
-			size_t j, len = strlen(name);
-			if (!(obj->attrs.returned & VFSI_ATTR_SIZE) ||
-			    obj->attrs.ftype != VFSI_NF4REG || len != walk->algop->hexsz - 2 ||
-			    obj->attrs.size > ctx->data_limit - planned)
-				continue;
-			for (j = 0; j < len && hexval_table[(unsigned char)name[j]] >= 0; j++) {}
-			if (j != len)
-				continue;
-			planned += obj->attrs.size;
-			batch.objects[count] = obj;
-			paths[count++] = obj->real_path;
-		}
-		if (!count)
-			break;
-		batch.count = count;
-		status = vfsi_runtime.bindings.vread_each(ctx->fs, paths, count,
-			ctx->data_limit - ctx->data_bytes, SIZE_MAX,
-			vfsi_store_indexed, &batch, results);
-		/* Only successes populate the cache. Other objects use ordinary reads. */
-		if (status.category != VFSI_ERROR_NONE) {
-			rc = EIO;
-			break;
-		}
-		if (getenv("VFSI_TRACE"))
-			fprintf(stderr, "vfsi: indexed prefetch count=%zu\n", count);
-	}
-	free(batch.objects);
-	free(results);
-	free(paths);
-	*remaining -= ctx->data_bytes;
+	size_t delivered = 0;
+	int rc = vfsi_vprefetch_entries(&vfsi_runtime.bindings, walk->ctx->fs,
+		walk->ctx->objects_nr, remaining, SIZE_MAX, vfsi_prefetch_entry,
+		vfsi_store_indexed, walk, &delivered);
+	if (getenv("VFSI_TRACE"))
+		fprintf(stderr, "vfsi: indexed prefetch count=%zu\n", delivered);
 	return rc;
 }
 
@@ -645,7 +598,6 @@ int vfsi_read_loose_object(struct odb_source *source, const char *path,
 	}
 	*buf = obj->data;
 	*size = obj->data_len;
-	ctx->data_bytes -= obj->data_len;
 	obj->data = NULL;
 	obj->data_len = 0;
 	pthread_mutex_unlock(&ctx->mutex);
