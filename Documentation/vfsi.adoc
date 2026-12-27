@@ -34,7 +34,7 @@ Direct access does not share the kernel client's caches.
 Prune-packed and loose-object maintenance need only names. They skip the
 stat cache and payload prefetch, requesting type and file ID for validation.
 
-Object prefetch uses `vfsi_read_paths_each` with input
+Object prefetch uses `vfsi_vread_each` with input
 indices and retains successful objects after individual read errors.
 
 `VFSI_PREFETCH_OBJECTS=1` enables prefetch for object readers.

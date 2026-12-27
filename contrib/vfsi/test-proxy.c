@@ -25,9 +25,9 @@ static void session_event(const char *event, vfsi_fs *fs) {
     }
 }
 void vfsi_free(vfsi_fs *fs) { RESOLVE(vfsi_free); session_event("free", fs); fn(fs); }
-int vfsi_dummy_open_mount(const char *a, const char *b, vfsi_fs **out) {
+int vfsi_local_open_mount(const char *a, const char *b, vfsi_fs **out) {
     if (getenv("VFSI_TEST_OPEN_FAIL")) { *out = NULL; return EIO; }
-    RESOLVE(vfsi_dummy_open_mount);
+    RESOLVE(vfsi_local_open_mount);
     int rc = fn(a,b,out);
     if (!rc) session_event("open", *out);
     return rc;
@@ -45,9 +45,9 @@ static void forward_read(size_t index, const unsigned char *bytes, size_t len, v
 	fprintf(file,"read-bytes %zu\n",len); fclose(file); }
     state->cb(index,bytes,len,state->data);
 }
-vfsi_result vfsi_read_paths_each(vfsi_fs *fs,const char *const *paths,size_t count,size_t total,
+vfsi_result vfsi_vread_each(vfsi_fs *fs,const char *const *paths,size_t count,size_t total,
 				 size_t limit,vfsi_indexed_read_paths_cb cb,void *data,vfsi_result *results) {
-    RESOLVE(vfsi_read_paths_each);
+    RESOLVE(vfsi_vread_each);
     struct read_forwarding state = {cb,data};
     return fn(fs,paths,count,total,limit,forward_read,&state,results);
 }
@@ -57,13 +57,14 @@ void vfsi_dir_cursor_free(vfsi_dir_cursor *cursor) {
     RESOLVE(vfsi_dir_cursor_free); fn(cursor);
 }
 #endif
-struct cursor_forwarding { vfsi_indexed_listdir_cursor_ids_cb cb; void *data; int fanout; unsigned seen; };
+struct cursor_forwarding { vfsi_vlist_cb cb; void *data; int fanout; unsigned seen; };
 static bool forward_cursor(size_t index, const char *dir, const char *name,
 			   const vfsi_attrs *attrs, const vfsi_object_id *id,
 			   vfsi_dir_cursor *child, void *opaque) {
     struct cursor_forwarding *state = opaque;
     vfsi_attrs altered = *attrs;
-    vfsi_object_id identity = *id;
+    vfsi_object_id identity = { 0 };
+    if (id) identity = *id;
     if (state->fanout) {
 	if (getenv("VFSI_TEST_MISSING")) {
 	    altered.returned = VFSI_ATTR_MODE | VFSI_ATTR_FILEID;
@@ -75,18 +76,18 @@ static bool forward_cursor(size_t index, const char *dir, const char *name,
 	if (getenv("VFSI_TEST_BAD_INDEX")) index = SIZE_MAX;
     } else if (getenv("VFSI_TEST_BAD_ROOT") && strlen(name)==2 && ++state->seen==2)
 	return state->cb(index,dir,name,NULL,id,child,state->data);
-    return state->cb(index,dir,name,&altered,&identity,child,state->data);
+    return state->cb(index,dir,name,&altered,id ? &identity : NULL,child,state->data);
 }
-int vfsi_listdirs_from_cursors_with_ids(vfsi_fs *fs,const char *const *paths,
-	vfsi_dir_cursor **cursors,size_t count,const vfsi_listing_options *options,
-	vfsi_indexed_listdir_cursor_ids_cb cb,void *data,vfsi_listing_result *results) {
-    RESOLVE(vfsi_listdirs_from_cursors_with_ids);
+int vfsi_vlist(vfsi_fs *fs,const char *const *paths,
+	vfsi_dir_cursor **cursors,size_t count,const vfsi_listing_options *options, uint32_t flags,
+	vfsi_vlist_cb cb,void *data,vfsi_listing_result *results) {
+    RESOLVE(vfsi_vlist);
     static unsigned group;
     const char *name = strrchr(paths[0],'/');
     int fanout = name && strlen(name+1)==2;
     const char *trace = getenv("VFSI_TEST_CALL_LOG");
     /* Only callbacks that use stat or payloads need object sizes. */
-    if (!options || (!fanout && options->attributes != VFSI_ATTR_MODE) ||
+    if (flags != (fanout ? VFSI_LIST_IDENTITIES : VFSI_LIST_CHILDREN) || !options || (!fanout && options->attributes != VFSI_ATTR_MODE) ||
 	(fanout && !(options->attributes & VFSI_ATTR_FILEID)) ||
 	(fanout && getenv("VFSI_TEST_NAMES_ONLY") && (options->optional_attributes || options->attributes != (VFSI_ATTR_MODE | VFSI_ATTR_FILEID))))
 	abort();
@@ -105,7 +106,7 @@ int vfsi_listdirs_from_cursors_with_ids(vfsi_fs *fs,const char *const *paths,
 	if (incomplete && group==(unsigned)atoi(incomplete)) return 0;
     }
     struct cursor_forwarding state={cb,data,fanout,0};
-    int rc = fn(fs,paths,cursors,count,options,forward_cursor,&state,results);
+    int rc = fn(fs,paths,cursors,count,options,flags,forward_cursor,&state,results);
     if (fanout) {
 	const char *freshen = getenv("VFSI_TEST_FRESHEN");
 	if (!rc && freshen && utimensat(AT_FDCWD, freshen, NULL, 0)) abort();

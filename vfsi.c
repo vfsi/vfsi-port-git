@@ -214,7 +214,7 @@ static int load_vfsi_bindings(const char *library)
 		goto unavailable;
 	}
 	if (vfsi_dynamic_load(&candidate, candidate.handle) ||
-	    !vfsi_has_directory_cursors_with_ids(&candidate) || !candidate.read_paths_each)
+	    !vfsi_has_directory_cursors(&candidate) || !candidate.vread_each)
 		goto unavailable;
 
 	vfsi_runtime.bindings = candidate;
@@ -303,9 +303,9 @@ static int open_vfsi(struct vfsi_source_context *ctx, const char *objects_path)
 	if (!strcmp(impl, "local")) {
 		local_root = getenv("VFSI_ROOT");
 		local_mount = getenv("VFSI_MOUNT");
-		if (!b->dummy_open_mount || !local_root || !local_mount)
+		if (!b->local_open_mount || !local_root || !local_mount)
 			return 0;
-		rc = b->dummy_open_mount(local_root, local_mount, &ctx->fs);
+		rc = b->local_open_mount(local_root, local_mount, &ctx->fs);
 	} else {
 		struct vfsi_mount_options options = {
 			.host = getenv("VFSI_HOST"),
@@ -390,7 +390,7 @@ static bool collect_subdir_cursor_cb(size_t index, const char *dir, const char *
 				     struct vfsi_dir_cursor *child, void *userdata)
 {
 	struct vfsi_walk *walk = userdata;
-	int ok = index == 0 && dir && id && collect_subdir_cb(name, attrs, userdata);
+	int ok = index == 0 && dir && !id && collect_subdir_cb(name, attrs, userdata);
 	if (ok && is_hexpair(name))
 		walk->seeds[fanout_number(name)] = child;
 	else
@@ -563,7 +563,7 @@ static int vfsi_prefetch_object_data(struct vfsi_walk *walk, size_t *remaining)
 		if (!count)
 			break;
 		batch.count = count;
-		status = vfsi_runtime.bindings.read_paths_each(ctx->fs, paths, count,
+		status = vfsi_runtime.bindings.vread_each(ctx->fs, paths, count,
 			ctx->data_limit - ctx->data_bytes, SIZE_MAX,
 			vfsi_store_indexed, &batch, results);
 		/* Only successes populate the cache. Other objects use ordinary reads. */
@@ -739,8 +739,8 @@ static int vfsi_for_each_loose_file_locked(struct vfsi_source_context *ctx,
 		/* Only the entry type is needed to select fanout directories. */
 		root_options.attributes = VFSI_ATTR_MODE;
 		root_options.optional_attributes = 0;
-		rc = vfsi_runtime.bindings.listdirs_from_cursors_with_ids(ctx->fs,
-			&root, &cursor, 1, &root_options, collect_subdir_cursor_cb, &walk, &listing);
+		rc = vfsi_runtime.bindings.vlist(ctx->fs,
+			&root, &cursor, 1, &root_options, VFSI_LIST_CHILDREN, collect_subdir_cursor_cb, &walk, &listing);
 		vfsi_free_cursors(&vfsi_runtime.bindings, &cursor, 1);
 		root_incomplete = vfsi_validate_listing(&listing, walk.root_rows);
 	}
@@ -785,8 +785,8 @@ static int vfsi_for_each_loose_file_locked(struct vfsi_source_context *ctx,
 				cursors[i] = walk.seeds[nr];
 				walk.seeds[nr] = NULL;
 			}
-			rc = vfsi_runtime.bindings.listdirs_from_cursors_with_ids(ctx->fs,
-				dirs, cursors, count, &options,
+			rc = vfsi_runtime.bindings.vlist(ctx->fs,
+				dirs, cursors, count, &options, VFSI_LIST_IDENTITIES,
 				loose_entry_cursor_ids_cb, &walk, results);
 			vfsi_free_cursors(&vfsi_runtime.bindings, cursors, count);
 		}
