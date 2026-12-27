@@ -2,6 +2,7 @@
 #include "abspath.h"
 #include "gettext.h"
 #include "hex.h"
+#include "mem-pool.h"
 #include "object-file.h"
 #include "odb/source-files.h"
 #include "odb/source-loose.h"
@@ -58,6 +59,7 @@ struct vfsi_source_context {
 	struct vfsi_object *objects;
 	size_t objects_nr;
 	size_t objects_cap;
+	struct mem_pool paths;
 	struct strmap objects_by_path;
 	size_t counts[VFSI_FANOUT_BATCH];
 	pthread_mutex_t mutex;
@@ -76,12 +78,9 @@ static void vfsi_clear_objects(struct vfsi_source_context *ctx)
 	size_t i;
 	memset(ctx->counts, 0, sizeof(ctx->counts));
 	strmap_clear(&ctx->objects_by_path, 0);
-	for (i = 0; i < ctx->objects_nr; i++) {
-		if (ctx->objects[i].real_path != ctx->objects[i].display_path)
-			free(ctx->objects[i].real_path);
-		free(ctx->objects[i].display_path);
+	mem_pool_discard(&ctx->paths, 0);
+	for (i = 0; i < ctx->objects_nr; i++)
 		free(ctx->objects[i].data);
-	}
 	ctx->objects_nr = 0;
 }
 
@@ -110,8 +109,9 @@ static struct vfsi_source_context *vfsi_source_context(struct odb_source *source
 	ctx = loose->vfsi;
 	if (!ctx && create) {
 		CALLOC_ARRAY(ctx, 1);
-		/* Object paths outlive the index; clear it before freeing objects. */
-		strmap_init_with_options(&ctx->objects_by_path, NULL, 0);
+		/* Most fanouts are small. Grow lazily in 16 KiB blocks. */
+		ctx->paths.block_alloc = 16 * 1024 - sizeof(struct mp_block);
+		strmap_init_with_options(&ctx->objects_by_path, &ctx->paths, 0);
 		if (init_recursive_mutex(&ctx->mutex))
 			die_errno(_("vfsi: cannot initialize source mutex"));
 		loose->vfsi = ctx;
@@ -376,7 +376,7 @@ static void vfsi_object_add(struct vfsi_walk *walk, size_t slot,
 {
 	struct vfsi_source_context *ctx = walk->ctx;
 	const char *display_dir = walk->ordered_display_dirs[slot];
-	char *display_path = xstrfmt("%s/%s", display_dir, name);
+	char *display_path = mem_pool_strfmt(&ctx->paths, "%s/%s", display_dir, name);
 	struct vfsi_object *obj;
 	size_t index = ctx->objects_nr;
 	void *index_value;
@@ -388,7 +388,7 @@ static void vfsi_object_add(struct vfsi_walk *walk, size_t slot,
 	obj->name = strrchr(obj->display_path, '/') + 1;
 	if (!walk->names_only) {
 		obj->real_path = !strcmp(display_dir, real_dir) ? display_path :
-			xstrfmt("%s/%s", real_dir, name);
+			mem_pool_strfmt(&ctx->paths, "%s/%s", real_dir, name);
 		obj->attrs = *attrs;
 		obj->identity = *id;
 		index_value = (void *)(uintptr_t)(index + 1);
