@@ -320,6 +320,7 @@ VFSI_TEST_NAMES_ONLY=1 VFSI_TEST_CALL_LOG="$fixture/metadata-reads" VFSI_TRACE=1
     VFSI_LIBRARY="$fixture/proxy.so" VFSI_ROOT="$fixture" VFSI_MOUNT="$fixture" \
     VFSI_PREFETCH_OBJECTS=1 \
     "$binary" -C "$fixture" prune-packed -n >"$fixture/vector-prune" 2>"$fixture/trace"
+grep -q "listing identities=none" "$fixture/trace"
 grep -q 'vfsi: listdirs completed' "$fixture/trace"
 sort "$fixture/native-prune" >"$fixture/native-prune-sorted"
 sort "$fixture/vector-prune" >"$fixture/vector-prune-sorted"

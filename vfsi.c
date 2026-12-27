@@ -455,8 +455,8 @@ static bool loose_entry_cursor_ids_cb(size_t index, const char *dir, const char 
 	/* Loose-object scans never descend into object entries. */
 	vfsi_runtime.bindings.dir_cursor_free(child);
 	if (index >= walk->batch_count || !dir || !name || !vfsi_attrs_valid(attrs) ||
-	    !id || id->version != VFSI_OBJECT_ID_VERSION ||
-	    id->struct_size < sizeof(*id) || !id->namespace_id || id->fileid != attrs->fileid)
+	    (!walk->names_only && (!id || id->version != VFSI_OBJECT_ID_VERSION ||
+	    id->struct_size < sizeof(*id) || !id->namespace_id || id->fileid != attrs->fileid)))
 		return false;
 	if (!strcmp(name, ".") || !strcmp(name, ".."))
 		return true;
@@ -667,9 +667,10 @@ static int vfsi_for_each_loose_file_locked(struct vfsi_source_context *ctx,
 	rc = open_vfsi(ctx, real_objects);
 	if (rc <= 0)
 		goto out;
-	if (walk.names_only)
+	if (walk.names_only) {
+		options.attributes = VFSI_ATTR_MODE;
 		options.optional_attributes = 0;
-	else if (flags & LOOSE_FILES_METADATA_ONLY)
+	} else if (flags & LOOSE_FILES_METADATA_ONLY)
 #ifdef NO_ST_BLOCKS_IN_STRUCT_STAT
 		options.optional_attributes = VFSI_ATTR_SIZE;
 #else
@@ -738,7 +739,7 @@ static int vfsi_for_each_loose_file_locked(struct vfsi_source_context *ctx,
 				walk.seeds[nr] = NULL;
 			}
 			rc = vfsi_runtime.bindings.vlist(ctx->fs,
-				dirs, cursors, count, &options, VFSI_LIST_IDENTITIES,
+				dirs, cursors, count, &options, walk.names_only ? 0 : VFSI_LIST_IDENTITIES,
 				loose_entry_cursor_ids_cb, &walk, results);
 			vfsi_free_cursors(&vfsi_runtime.bindings, cursors, count);
 		}
@@ -768,7 +769,7 @@ static int vfsi_for_each_loose_file_locked(struct vfsi_source_context *ctx,
 		}
 		if (getenv("VFSI_TRACE")) {
 			fprintf(stderr, "vfsi: listdirs completed entries=%zu phase=collect application_callbacks=0\n", ctx->objects_nr);
-			fprintf(stderr, "vfsi: listing identities=inline\n");
+			fprintf(stderr, "vfsi: listing identities=%s\n", walk.names_only ? "none" : "inline");
 			fprintf(stderr, "vfsi: fanout cursors=retained count=%zu\n", count);
 		}
 		if (prefetch && prefetch_remaining && vfsi_prefetch_object_data(&walk, &prefetch_remaining))

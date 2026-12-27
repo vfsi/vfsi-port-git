@@ -87,10 +87,14 @@ int vfsi_vlist(vfsi_fs *fs,const char *const *paths,
     int fanout = name && strlen(name+1)==2;
     const char *trace = getenv("VFSI_TEST_CALL_LOG");
     /* Only callbacks that use stat or payloads need object sizes. */
-    if (flags != (fanout ? VFSI_LIST_IDENTITIES : VFSI_LIST_CHILDREN) || !options || (!fanout && options->attributes != VFSI_ATTR_MODE) ||
-	(fanout && !(options->attributes & VFSI_ATTR_FILEID)) ||
-	(fanout && getenv("VFSI_TEST_NAMES_ONLY") && (options->optional_attributes || options->attributes != (VFSI_ATTR_MODE | VFSI_ATTR_FILEID))))
+    if (!options || (!fanout && (flags != VFSI_LIST_CHILDREN || options->attributes != VFSI_ATTR_MODE)))
 	abort();
+    if (fanout && !flags) {
+	if (options->attributes != VFSI_ATTR_MODE || options->optional_attributes) abort();
+    } else if (fanout && (getenv("VFSI_TEST_NAMES_ONLY") || flags != VFSI_LIST_IDENTITIES ||
+			 !(options->attributes & VFSI_ATTR_FILEID))) {
+	abort();
+    }
     if (fanout) {
 	const char *failure = getenv("VFSI_TEST_GROUP_FAIL");
 	const char *timeout = getenv("VFSI_TEST_GROUP_TIMEOUT");
