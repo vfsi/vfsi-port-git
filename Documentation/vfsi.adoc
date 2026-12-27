@@ -38,7 +38,10 @@ Object prefetch uses `vfsi_read_paths_each` with input
 indices and retains successful objects after individual read errors.
 
 `VFSI_PREFETCH_OBJECTS=1` enables prefetch for object readers.
-`count-objects` skips it.
+`count-objects` skips it and requests only the field used for on-disk size
+alongside type and identity. Ordinary readers request size and modification
+time. Missing optional fields leave enumeration usable and cause individual
+metadata lookups to use the native filesystem when needed.
 `VFSI_PREFETCH_BYTES` bounds prefetched payloads across each loose-object scan (default 64 MiB;
 use decimal bytes, with zero disabling payload prefetch). Only regular files with valid loose-object
 names are selected. Large objects remain on Git's normal read path;

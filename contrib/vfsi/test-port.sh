@@ -143,6 +143,11 @@ EOF
 	diff -u "$fixture/expected" "$fixture/actual"
 	if grep -Eq 'vfsi: (open failed|listdirs completed)' "$fixture/trace"; then exit 1; fi
 fi
+VFSI_TEST_MISSING=1 VFSI_TRACE=1 VFSI_IMPL=local VFSI_LIBRARY="$fixture/proxy.so" \
+    VFSI_ROOT="$fixture" VFSI_MOUNT="$fixture" \
+    "$binary" -C "$fixture" count-objects -v >"$fixture/actual" 2>"$fixture/trace"
+diff -u "$fixture/expected" "$fixture/actual"
+grep -q 'vfsi: listdirs completed' "$fixture/trace"
 # Invalid identities reject the group. Invalid timestamps use ordinary reads.
 VFSI_TEST_BAD_ID=1 VFSI_TRACE=1 VFSI_PREFETCH_OBJECTS=1 VFSI_IMPL=dummy VFSI_LIBRARY="$fixture/proxy.so" VFSI_ROOT="$fixture" VFSI_MOUNT="$fixture" \
     "$binary" -C "$fixture" fsck --full 2>"$fixture/trace"

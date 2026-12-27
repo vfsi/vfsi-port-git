@@ -65,6 +65,11 @@ static bool forward_cursor(size_t index, const char *dir, const char *name,
     vfsi_attrs altered = *attrs;
     vfsi_object_id identity = *id;
     if (state->fanout) {
+	if (getenv("VFSI_TEST_MISSING")) {
+	    altered.returned = VFSI_ATTR_MODE | VFSI_ATTR_FILEID;
+	    altered.size = 4194304;
+	    altered.blocks = 8192;
+	}
 	if (getenv("VFSI_TEST_BAD_TIME")) altered.mtime_nsec = 1000000000;
 	if (getenv("VFSI_TEST_BAD_ID")) identity.version = 999;
 	if (getenv("VFSI_TEST_BAD_INDEX")) index = SIZE_MAX;
@@ -83,7 +88,7 @@ int vfsi_listdirs_from_cursors_with_ids(vfsi_fs *fs,const char *const *paths,
     /* Only callbacks that use stat or payloads need object sizes. */
     if (!options || (!fanout && options->attributes != VFSI_ATTR_MODE) ||
 	(fanout && !(options->attributes & VFSI_ATTR_FILEID)) ||
-	(fanout && getenv("VFSI_TEST_NAMES_ONLY") && options->attributes != (VFSI_ATTR_MODE | VFSI_ATTR_FILEID)))
+	(fanout && getenv("VFSI_TEST_NAMES_ONLY") && (options->optional_attributes || options->attributes != (VFSI_ATTR_MODE | VFSI_ATTR_FILEID))))
 	abort();
     if (fanout) {
 	const char *failure = getenv("VFSI_TEST_GROUP_FAIL");

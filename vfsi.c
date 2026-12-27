@@ -70,6 +70,7 @@ struct vfsi_object_bucket {
 };
 
 struct vfsi_source_context {
+	uint32_t stat_fields;
 	struct vfsi_fs *fs;
 	char *connection_key;
 	char *explicit_mount;
@@ -701,7 +702,8 @@ static int vfsi_prefetch_object_data(struct vfsi_walk *walk, size_t *remaining)
 			struct vfsi_object *obj = &ctx->objects[i++];
 			const char *name = obj->name;
 			size_t j, len = strlen(name);
-			if (obj->attrs.ftype != VFSI_NF4REG || len != walk->algop->hexsz - 2 ||
+			if (!(obj->attrs.returned & VFSI_ATTR_SIZE) ||
+			    obj->attrs.ftype != VFSI_NF4REG || len != walk->algop->hexsz - 2 ||
 			    obj->attrs.size > ctx->data_limit - planned)
 				continue;
 			for (j = 0; j < len && hexval_table[(unsigned char)name[j]] >= 0; j++) {}
@@ -759,7 +761,8 @@ int vfsi_fill_stat(struct odb_source *source, const char *path, struct stat *st)
 		pthread_mutex_unlock(&ctx->mutex);
 		return 0;
 	}
-	valid = vfsi_attrs_to_stat(&obj->attrs, &obj->identity, st);
+	valid = (obj->attrs.returned & ctx->stat_fields) == ctx->stat_fields &&
+		vfsi_attrs_to_stat(&obj->attrs, &obj->identity, st);
 	pthread_mutex_unlock(&ctx->mutex);
 	return valid;
 }
@@ -787,7 +790,8 @@ int vfsi_read_loose_object(struct odb_source *source, const char *path,
 		pthread_mutex_unlock(&ctx->mutex);
 		return 0;
 	}
-	if (st && !vfsi_attrs_to_stat(&obj->attrs, &obj->identity, st)) {
+	if (st && (!(obj->attrs.returned & VFSI_ATTR_MTIME) ||
+		   !vfsi_attrs_to_stat(&obj->attrs, &obj->identity, st))) {
 		if (getenv("VFSI_TRACE")) fprintf(stderr, "vfsi: cached read metadata unavailable\n");
 		pthread_mutex_unlock(&ctx->mutex);
 		return 0;
@@ -850,9 +854,8 @@ static int vfsi_for_each_loose_file_locked(struct vfsi_source_context *ctx,
 	struct vfsi_listing_options options = {
 		.max_entries = 200000,
 		.max_path_bytes = 64 * 1024 * 1024,
-		.attributes = VFSI_ATTR_MODE | VFSI_ATTR_SIZE | VFSI_ATTR_NLINK |
-			VFSI_ATTR_FILEID | VFSI_ATTR_BLOCKS | VFSI_ATTR_UID |
-			VFSI_ATTR_GID | VFSI_ATTR_ATIME | VFSI_ATTR_MTIME | VFSI_ATTR_CTIME
+		.attributes = VFSI_ATTR_MODE | VFSI_ATTR_FILEID,
+		.optional_attributes = VFSI_ATTR_SIZE | VFSI_ATTR_MTIME
 	};
 
 	*result = 0;
@@ -866,7 +869,14 @@ static int vfsi_for_each_loose_file_locked(struct vfsi_source_context *ctx,
 	if (rc <= 0)
 		goto out;
 	if (walk.names_only)
-		options.attributes = VFSI_ATTR_MODE | VFSI_ATTR_FILEID;
+		options.optional_attributes = 0;
+	else if (flags & LOOSE_FILES_METADATA_ONLY)
+#ifdef NO_ST_BLOCKS_IN_STRUCT_STAT
+		options.optional_attributes = VFSI_ATTR_SIZE;
+#else
+		options.optional_attributes = VFSI_ATTR_BLOCKS;
+#endif
+	ctx->stat_fields = options.optional_attributes;
 	prefetch = !walk.names_only && !(flags & LOOSE_FILES_METADATA_ONLY) &&
 		vfsi_prefetch_enabled();
 	if (prefetch && vfsi_prefetch_budget(&prefetch_remaining)) {
@@ -881,6 +891,7 @@ static int vfsi_for_each_loose_file_locked(struct vfsi_source_context *ctx,
 
 		/* Only the entry type is needed to select fanout directories. */
 		root_options.attributes = VFSI_ATTR_MODE;
+		root_options.optional_attributes = 0;
 		rc = vfsi_runtime.bindings.listdirs_from_cursors_with_ids(ctx->fs,
 			&root, &cursor, 1, &root_options, collect_subdir_cursor_cb, &walk, &listing);
 		vfsi_free_cursors(&vfsi_runtime.bindings, &cursor, 1);
