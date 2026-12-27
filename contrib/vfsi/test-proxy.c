@@ -42,6 +42,15 @@ int vfsi_vprefetch_entries(vfsi_fs *fs, vfsi_prefetch_op *ops, size_t count,
     RESOLVE(vfsi_vprefetch_entries);
     int rc = fn(fs, ops, count, remaining, limit);
     const char *trace = getenv("VFSI_TEST_CALL_LOG");
+    if (getenv("VFSI_TEST_SHORT_PREFETCH")) {
+	for (size_t i = 0; i < count; i++) {
+	    if (ops[i].data && ops[i].len > 1) {
+		/* Keep a nonempty payload, shorter than the listed object. */
+		ops[i].len = 1;
+		fprintf(stderr, "vfsi-test: shortened prefetch\n");
+	    }
+	}
+    }
     if (trace) {
 	FILE *file = fopen(trace, "a");
 	if (!file) abort();

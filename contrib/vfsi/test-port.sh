@@ -62,6 +62,12 @@ export VFSI_TEST_REAL_LIBRARY="$library"
 VFSI_TRACE=1 VFSI_IMPL=local VFSI_LIBRARY="$fixture/proxy.so" VFSI_PREFETCH_OBJECTS=1 \
 	VFSI_ROOT="$fixture" VFSI_MOUNT="$fixture" "$binary" -C "$fixture" fsck --full 2>"$fixture/trace"
 grep -Eq 'indexed prefetch count=[1-9][0-9]*' "$fixture/trace"
+# A short, nonempty prefetch must be discarded before Git inflates it.
+VFSI_TEST_SHORT_PREFETCH=1 VFSI_IMPL=local VFSI_LIBRARY="$fixture/proxy.so" \
+    VFSI_PREFETCH_OBJECTS=1 VFSI_PREFETCH_BYTES=67108864 \
+    VFSI_ROOT="$fixture" VFSI_MOUNT="$fixture" \
+    "$binary" -C "$fixture" fsck --full 2>"$fixture/trace"
+grep -q '^vfsi-test: shortened prefetch$' "$fixture/trace"
 for fault in VFSI_TEST_BAD_ABI VFSI_TEST_PARTIAL VFSI_TEST_BAD_COUNT VFSI_TEST_BAD_INDEX; do
     env "$fault=1" VFSI_TRACE=1 VFSI_IMPL=dummy VFSI_LIBRARY="$fixture/proxy.so" VFSI_ROOT="$fixture" VFSI_MOUNT="$fixture" \
 	"$binary" -C "$fixture" count-objects -v >"$fixture/actual" 2>"$fixture/trace"
