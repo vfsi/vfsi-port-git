@@ -20,7 +20,7 @@ the shared library are installed together, with the library at:
 $PWD/build-vfsi-c/vfsi-c-0.3.43/sdk/lib/libvfsi_c.so
 ------------
 
-At runtime, set `VFSI_IMPL` to `nfs` or `dummy` and point `VFSI_LIBRARY` at
+At runtime, set `VFSI_IMPL` to `nfs` or `local` (alias `dummy`) and point `VFSI_LIBRARY` at
 that library. The integration is opt-in; a build without `USE_VFSI` retains
 Git's ordinary filesystem path.
 

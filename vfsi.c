@@ -15,6 +15,12 @@
 #include <vfsi_posix.h>
 #include "contrib/vfsi/object-identity.h"
 
+static const char *vfsi_impl(void)
+{
+	const char *impl = getenv("VFSI_IMPL");
+	return impl && !strcmp(impl, "dummy") ? "local" : impl;
+}
+
 #if defined(VFSI_DIRECTORY_CURSOR_IDS_VERSION) && !defined(VFSI_DYNAMIC_DIRECTORY_HELPERS)
 /* Compatibility with earlier ABI-v3 headers. */
 static int vfsi_has_directory_cursors_with_ids(const vfsi_dynamic_api *api)
@@ -394,20 +400,20 @@ out:
 static int open_vfsi(struct vfsi_source_context *ctx, const char *objects_path)
 {
 	vfsi_dynamic_api *b = &vfsi_runtime.bindings;
-	const char *impl = getenv("VFSI_IMPL");
+	const char *impl = vfsi_impl();
 	const char *library = getenv("VFSI_LIBRARY");
 	struct vfsi_mount mount = { 0 };
 	const char *host_override;
 	const char *export_override;
 	const char *mount_override;
-	const char *dummy_root;
-	const char *dummy_mount;
+	const char *local_root;
+	const char *local_mount;
 	int rc;
 	char *key;
 
 	if (!impl || !strcmp(impl, "off") || !library || !*library)
 		return 0;
-	if (strcmp(impl, "nfs") && strcmp(impl, "dummy"))
+	if (strcmp(impl, "nfs") && strcmp(impl, "local"))
 		return 0;
 
 	if (!load_vfsi_bindings(library))
@@ -416,7 +422,7 @@ static int open_vfsi(struct vfsi_source_context *ctx, const char *objects_path)
 	key = vfsi_connection_key(objects_path);
 	if (!key) return 0;
 	if (ctx->fs && ctx->connection_key && !strcmp(key, ctx->connection_key)) {
-		int safe = !strcmp(impl, "dummy");
+		int safe = !strcmp(impl, "local");
 
 		if (ctx->explicit_mount)
 			safe = vfsi_explicit_mount_safe(objects_path, ctx->explicit_mount);
@@ -430,12 +436,12 @@ static int open_vfsi(struct vfsi_source_context *ctx, const char *objects_path)
 	}
 	vfsi_close_connection(ctx);
 	ctx->connection_key = key;
-	if (!strcmp(impl, "dummy")) {
-		dummy_root = getenv("VFSI_ROOT");
-		dummy_mount = getenv("VFSI_MOUNT");
-		if (!b->dummy_open_mount || !dummy_root || !dummy_mount)
+	if (!strcmp(impl, "local")) {
+		local_root = getenv("VFSI_ROOT");
+		local_mount = getenv("VFSI_MOUNT");
+		if (!b->dummy_open_mount || !local_root || !local_mount)
 			return 0;
-		rc = b->dummy_open_mount(dummy_root, dummy_mount, &ctx->fs);
+		rc = b->dummy_open_mount(local_root, local_mount, &ctx->fs);
 	} else {
 		host_override = getenv("VFSI_HOST");
 		export_override = getenv("VFSI_EXPORT");
@@ -1082,14 +1088,14 @@ int vfsi_for_each_loose_file(struct odb_source *source,
 			     each_loose_subdir_fn subdir_cb,
 			     void *data, unsigned int flags, int *result)
 {
-	const char *impl = getenv("VFSI_IMPL");
+	const char *impl = vfsi_impl();
 	const char *library = getenv("VFSI_LIBRARY");
 	struct vfsi_source_context *ctx;
 	int rc;
 
 	if (!result)
 		BUG("vfsi_for_each_loose_file requires a result pointer");
-	if (!impl || (strcmp(impl, "nfs") && strcmp(impl, "dummy")) ||
+	if (!impl || (strcmp(impl, "nfs") && strcmp(impl, "local")) ||
 	    !library || !*library)
 		return 0;
 	ctx = vfsi_source_context(source, 1);
