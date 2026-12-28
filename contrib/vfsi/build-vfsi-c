@@ -1,9 +1,102 @@
 #!/bin/sh
-# Build matching ABI v4 headers and library from the development SDK.
+# Use the checksum-pinned ABI v4 SDK unless a development source is selected.
 set -eu
+headers_only=0
+case "$#" in
+    0) ;;
+    1) if test "$1" = --headers-only; then headers_only=1; else
+           echo "usage: $0 [--headers-only]" >&2; exit 2
+       fi ;;
+    *) echo "usage: $0 [--headers-only]" >&2; exit 2 ;;
+esac
+
+VFSI_C_VERSION=0.3.44
+VFSI_C_SHA256=a3eb188725cbc4d35a47eb010d4eaa683918c166934a87cde06f1bb16b6c1fa0
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
-source_dir=${VFSI_SDK_SOURCE:-"$HOME/vnfs/bindings/c"}
 build=${VFSI_BUILD_DIR:-"$root/build-vfsi-c"}
+source_dir=${VFSI_SDK_SOURCE:-}
+set --
+if test -z "$source_dir"; then
+    release="$build/vfsi-c-$VFSI_C_VERSION"
+    python3 - "$release" "$VFSI_C_VERSION" "$VFSI_C_SHA256" <<'PREPARE'
+import fcntl
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+
+release, version, checksum = sys.argv[1:]
+release = Path(release)
+archive = release / f"vfsi-c-{version}.crate"
+source = release / "source"
+marker = Path(".vfsi-release")
+required = (
+    Path("include/vfsi.h"), Path("include/vfsi_dynamic.h"), Path("include/vfsi_posix.h"),
+    Path("include/vfsi_mount.h"), Path("build-sdk.py"), Path("Cargo.toml"), Path("Cargo.lock"),
+)
+
+def verify(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as archive_file:
+        for chunk in iter(lambda: archive_file.read(1024 * 1024), b""):
+            digest.update(chunk)
+    if digest.hexdigest() != checksum:
+        raise SystemExit(f"checksum mismatch: {path}")
+
+def prepare():
+    if archive.is_file():
+        verify(archive)
+    else:
+        with tempfile.TemporaryDirectory(dir=release) as temp:
+            download = Path(temp) / archive.name
+            subprocess.run([
+                "curl", "--proto", "=https", "--tlsv1.2", "-A", f"vfsi-port/{version}",
+                "-fsSL", "--retry", "3", f"https://static.crates.io/crates/vfsi-c/{archive.name}",
+                "-o", str(download),
+            ], check=True)
+            verify(download)
+            download.replace(archive)
+
+    try:
+        source_mode = source.lstat().st_mode
+    except FileNotFoundError:
+        source_mode = None
+    source_is_dir = source_mode is not None and stat.S_ISDIR(source_mode)
+    stamp = source / marker
+    if (source_is_dir and stamp.is_file() and stamp.read_bytes() == (checksum + "\n").encode()
+            and all((source / path).is_file() for path in required)):
+        return
+
+    with tempfile.TemporaryDirectory(dir=release) as temp:
+        staging = Path(temp) / "source"
+        staging.mkdir()
+        subprocess.run([
+            "tar", "-xzf", str(archive), "--strip-components=1", "-C", str(staging),
+        ], check=True)
+        if not all((staging / path).is_file() for path in required):
+            raise SystemExit(f"incomplete SDK archive: {archive}")
+        (staging / marker).write_text(checksum + "\n")
+        if source_is_dir:
+            shutil.rmtree(source)
+        elif source_mode is not None:
+            source.unlink()
+        staging.replace(source)
+
+release.mkdir(parents=True, exist_ok=True)
+with (release / ".prepare.lock").open("a") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    try:
+        prepare()
+    except subprocess.CalledProcessError as error:
+        raise SystemExit(error.returncode) from None
+PREPARE
+    source_dir=$release/source
+    set -- --registry-only
+fi
 for header in vfsi.h vfsi_dynamic.h vfsi_mount.h vfsi_posix.h; do
     test -f "$source_dir/include/$header" || {
         echo "Set VFSI_SDK_SOURCE to the ABI v4 bindings/c directory (missing $header)" >&2
@@ -16,17 +109,16 @@ if ! grep -Eq '^#define VFSI_ABI_VERSION 4$' "$source_dir/include/vfsi.h"; then
 fi
 for helper in vfsi_selected_backend vfsi_mount_options_from_env vfsi_dynamic_open; do
     grep -q "$helper(" "$source_dir/include/vfsi_mount.h" "$source_dir/include/vfsi_dynamic.h" || {
-        echo "Update the development SDK (missing $helper)" >&2
+        echo "Update the SDK (missing $helper)" >&2
         exit 1
     }
 done
-if test "$#" = 1 && test "$1" = --headers-only; then
+if test "$headers_only" = 1; then
     echo "include=$source_dir/include"
     if test -n "${GITHUB_OUTPUT:-}"; then
         printf 'include=%s/include\n' "$source_dir" >>"$GITHUB_OUTPUT"
     fi
     exit 0
 fi
-test "$#" = 0 || { echo "usage: $0 [--headers-only]" >&2; exit 2; }
-exec python3 "$source_dir/build-sdk.py" --profile "${VFSI_SDK_PROFILE:-release}" \
+exec python3 "$source_dir/build-sdk.py" "$@" --profile "${VFSI_SDK_PROFILE:-release}" \
     --target-dir "${VFSI_SDK_TARGET:-$build/target}" --prefix "$build/sdk"

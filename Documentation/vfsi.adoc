@@ -1,9 +1,9 @@
 VFSI integration
 ================
 
-Build against the ABI v4 SDK from a vNFS checkout. The headers must include
-`vfsi_dynamic_open`, `vfsi_selected_backend` and `vfsi_mount_options_from_env`. The helper defaults to
-`$HOME/vnfs/bindings/c`. Set `VFSI_SDK_SOURCE` to use another checkout.
+The build helper downloads `vfsi-c` 0.3.44 (ABI v4) from crates.io and
+verifies its SHA-256 digest. To try a local SDK, set `VFSI_SDK_SOURCE`
+to the checkout's `bindings/c` directory.
 
 ------------
 contrib/vfsi/build-vfsi-c

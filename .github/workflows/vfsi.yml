@@ -18,15 +18,9 @@ jobs:
   test:
     # The public native dependency builds pinned ntirpc source.
     runs-on: ubuntu-26.04
-    name: Development VFSI SDK / C ABI v4
+    name: Published VFSI SDK / C ABI v4
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/checkout@v7
-        with:
-          repository: vmingchen/vnfs
-          ref: d9a260768990f8e307f39cb4457242409ea33fd7
-          path: .vnfs-sdk
-          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - name: Install native build dependencies
         run: |
@@ -35,8 +29,6 @@ jobs:
             libkrb5-dev liburcu-dev make pkg-config
       - name: Build the pinned VFSI SDK
         id: sdk
-        env:
-          VFSI_SDK_SOURCE: ${{ github.workspace }}/.vnfs-sdk/bindings/c
         run: contrib/vfsi/build-vfsi-c
       - name: Build Git with VFSI
         env:
