@@ -1,7 +1,7 @@
 VFSI integration
 ================
 
-The build helper downloads `vfsi-c` 0.3.44 (ABI v4) from crates.io and
+The build helper downloads `vfsi-c` 0.3.45 (ABI v4) from crates.io and
 verifies its SHA-256 digest. To try a local SDK, set `VFSI_SDK_SOURCE`
 to the checkout's `bindings/c` directory.
 

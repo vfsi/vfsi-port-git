@@ -74,7 +74,10 @@ static bool forward_cursor(size_t index, const char *dir, const char *name,
     vfsi_attrs altered = *attrs;
     vfsi_object_id identity = { 0 };
     if (id) identity = *id;
+    if (!state->fanout && getenv("VFSI_TEST_ROOT_MODE")) altered.returned &= ~VFSI_ATTR_MODE;
     if (state->fanout) {
+	if (getenv("VFSI_TEST_NO_MODE")) altered.returned &= ~VFSI_ATTR_MODE;
+	if (getenv("VFSI_TEST_NO_FILEID")) altered.returned &= ~VFSI_ATTR_FILEID;
 	if (getenv("VFSI_TEST_MISSING")) {
 	    altered.returned = VFSI_ATTR_MODE | VFSI_ATTR_FILEID;
 	    altered.size = 4194304;

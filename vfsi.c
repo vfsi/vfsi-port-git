@@ -290,16 +290,18 @@ struct vfsi_walk {
 	const char *display_root;
 	const char **ordered_display_dirs;
 	size_t batch_count;
+	uint32_t required_fields;
 	size_t root_rows;
 	int root_rejected;
 	int names_only;
 	struct vfsi_dir_cursor *seeds[256];
 };
 
-static int vfsi_attrs_valid(const struct vfsi_attrs *attrs)
+static int vfsi_attrs_have(const struct vfsi_attrs *attrs, uint32_t required)
 {
 	return attrs && attrs->abi_version == VFSI_ABI_VERSION &&
-		attrs->struct_size >= sizeof(*attrs);
+		attrs->struct_size >= sizeof(*attrs) &&
+		(attrs->returned & required) == required;
 }
 
 static int is_hexpair(const char *s)
@@ -309,49 +311,37 @@ static int is_hexpair(const char *s)
 	       strchr("0123456789abcdef", s[1]);
 }
 
-/* Fanout names have already passed is_hexpair(). */
-static unsigned fanout_number(const char *name)
-{
-	return (hexval_table[(unsigned char)name[0]] << 4) |
-		hexval_table[(unsigned char)name[1]];
-}
-
-static bool collect_subdir_cb(const char *name, const struct vfsi_attrs *attrs,
-			      void *userdata)
-{
-	struct vfsi_walk *walk = userdata;
-
-	walk->root_rows++;
-	if (name && !is_hexpair(name))
-		return true;
-	/* Git's native fanout scan follows directory symlinks and reports
-	 * errors for other non-directory fanouts. Leave those to it. */
-	if (!name || !vfsi_attrs_valid(attrs) || attrs->ftype != VFSI_FTYPE_DIRECTORY) {
-		walk->root_rejected = 1;
-		return false;
-	}
-	if (walk->present[fanout_number(name)]) {
-		walk->root_rejected = 1;
-		return false;
-	}
-	walk->present[fanout_number(name)] = 1;
-	return true;
-}
-
 static bool collect_subdir_cursor_cb(size_t index, const char *dir, const char *name,
 				     const struct vfsi_attrs *attrs,
 				     const struct vfsi_object_id *id,
 				     struct vfsi_dir_cursor *child, void *userdata)
 {
 	struct vfsi_walk *walk = userdata;
-	int ok = index == 0 && dir && !id && collect_subdir_cb(name, attrs, userdata);
-	if (ok && is_hexpair(name))
-		walk->seeds[fanout_number(name)] = child;
-	else
-		vfsi_runtime.bindings.dir_cursor_free(child);
-	return ok;
-}
+	unsigned nr;
 
+	walk->root_rows++;
+	if (index || !dir || id || !name)
+		goto reject;
+	if (!is_hexpair(name)) {
+		vfsi_runtime.bindings.dir_cursor_free(child);
+		return true;
+	}
+	/* Native enumeration follows symlink fanouts and reports other
+	 * non-directory fanouts. Leave those to it. */
+	nr = (hexval_table[(unsigned char)name[0]] << 4) |
+		hexval_table[(unsigned char)name[1]];
+	if (walk->present[nr] || !vfsi_attrs_have(attrs, VFSI_ATTR_MODE) ||
+	    attrs->ftype != VFSI_FTYPE_DIRECTORY)
+		goto reject;
+	walk->present[nr] = 1;
+	walk->seeds[nr] = child;
+	return true;
+
+reject:
+	walk->root_rejected = 1;
+	vfsi_runtime.bindings.dir_cursor_free(child);
+	return false;
+}
 
 static int process_loose_entry(struct vfsi_walk *walk, unsigned nr,
 			       const char *name, const char *path)
@@ -408,7 +398,8 @@ static bool loose_entry_cursor_ids_cb(size_t index, const char *dir, const char 
 
 	/* Loose-object scans never descend into object entries. */
 	vfsi_runtime.bindings.dir_cursor_free(child);
-	if (index >= walk->batch_count || !dir || !name || !vfsi_attrs_valid(attrs) ||
+	if (index >= walk->batch_count || !dir || !name ||
+	    !vfsi_attrs_have(attrs, walk->required_fields) ||
 	    (!walk->names_only && (!id || id->version != VFSI_OBJECT_ID_VERSION ||
 	    id->struct_size < sizeof(*id) || !id->namespace_id || id->fileid != attrs->fileid)))
 		return false;
@@ -623,6 +614,7 @@ static int vfsi_for_each_loose_file_locked(struct vfsi_source_context *ctx,
 #else
 		options.optional_attributes = VFSI_ATTR_BLOCKS;
 #endif
+	walk.required_fields = options.attributes;
 	ctx->stat_fields = options.optional_attributes;
 	prefetch = !walk.names_only && !(flags & LOOSE_FILES_METADATA_ONLY) &&
 		vfsi_prefetch_enabled();

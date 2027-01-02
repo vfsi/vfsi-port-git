@@ -68,7 +68,8 @@ VFSI_TEST_SHORT_PREFETCH=1 VFSI_IMPL=local VFSI_LIBRARY="$fixture/proxy.so" \
     VFSI_ROOT="$fixture" VFSI_MOUNT="$fixture" \
     "$binary" -C "$fixture" fsck --full 2>"$fixture/trace"
 grep -q '^vfsi-test: shortened prefetch$' "$fixture/trace"
-for fault in VFSI_TEST_BAD_ABI VFSI_TEST_PARTIAL VFSI_TEST_BAD_COUNT VFSI_TEST_BAD_INDEX; do
+for fault in VFSI_TEST_BAD_ABI VFSI_TEST_PARTIAL VFSI_TEST_BAD_COUNT VFSI_TEST_BAD_INDEX \
+    VFSI_TEST_ROOT_MODE VFSI_TEST_NO_MODE VFSI_TEST_NO_FILEID; do
     env "$fault=1" VFSI_TRACE=1 VFSI_IMPL=dummy VFSI_LIBRARY="$fixture/proxy.so" VFSI_ROOT="$fixture" VFSI_MOUNT="$fixture" \
 	"$binary" -C "$fixture" count-objects -v >"$fixture/actual" 2>"$fixture/trace"
     diff -u "$fixture/expected" "$fixture/actual"
@@ -255,7 +256,8 @@ for n in $(seq 1 96); do
     printf 'bounded fanout object %s\n' "$n" | "$binary" -C "$fixture" hash-object -w --stdin >/dev/null
 done
 # The normal implementation visits lowercase fanouts only.
-mkdir -p "$fixture/.git/objects/AB"
+mkdir -p "$fixture/.git/objects/AB" "$fixture/.git/objects/0g" "$fixture/.git/objects/abc"
+touch "$fixture/.git/objects/0g/garbage" "$fixture/.git/objects/abc/garbage"
 printf 'not an object\n' > "$fixture/.git/objects/AB/garbage"
 VFSI_IMPL=off "$binary" -C "$fixture" count-objects -v >"$fixture/expected"
 # A complete root with an inconsistent delivery count cannot seed fanouts.
